@@ -99,8 +99,8 @@ final class WhisperDictationServiceTests: XCTestCase {
 
         XCTAssertEqual(lines.all.count, 1)
         let line = lines.all[0]
-        XCTAssertTrue(line.hasPrefix("transcribe session=\(sid.uuidString.prefix(8)) chunks=2 audio_s=1.5 ms="), line)
-        XCTAssertTrue(line.contains(" total_ms="), line)
+        XCTAssertTrue(line.hasPrefix("transcribe session=\(sid.uuidString.prefix(8)) chunks=2 audio_s=1.5 recv_ms="), line)
+        XCTAssertTrue(line.contains(" ms="), line)
         XCTAssertTrue(line.contains(" raw_chars=\(fake.canned.count) "), line)
         XCTAssertTrue(line.hasSuffix(" chars=\(WhisperOutputCleaner.clean(fake.canned).count)"), line)
         XCTAssertFalse(line.contains("secret"), "what was said belongs in audit.log only")
@@ -119,16 +119,18 @@ final class WhisperDictationServiceTests: XCTestCase {
         XCTAssertFalse(lines.all[0].contains("chars="))
     }
 
-    /// `ms` is the decode; `total_ms` is first chunk to result, the clock the
-    /// phone's 8 s wait runs on. A slow upload must not read as a fast Whisper.
-    func testTheLineSeparatesDecodeTimeFromTimeSinceTheFirstChunk() {
+    /// `ms` is the decode, final chunk to result: the clock the phone's 8 s
+    /// wait runs on (it starts after the final chunk is sent). `recv_ms` is
+    /// first chunk to final chunk and includes the speaking, so a 9 s
+    /// dictation decoded in 0.4 s must not read as a timeout.
+    func testTheLineSeparatesDecodeTimeFromTimeSpentReceiving() {
         let sid = UUID()
         let line = WhisperDictationService.transcriptionLogLine(
             sessionId: sid, sampleCount: 32_000, chunkCount: 20,
-            sinceFirstChunk: 9.25, elapsed: 0.4,
+            receiving: 9.25, elapsed: 0.4,
             rawLength: 12, cleanedLength: 12, error: nil)
         XCTAssertEqual(line, "transcribe session=\(sid.uuidString.prefix(8)) chunks=20 audio_s=2.0"
-                             + " ms=400 total_ms=9250 raw_chars=12 chars=12")
+                             + " recv_ms=9250 ms=400 raw_chars=12 chars=12")
     }
 
     /// Audio that arrives while WhisperKit is loading or failed is dropped

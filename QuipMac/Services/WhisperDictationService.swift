@@ -95,13 +95,15 @@ final class WhisperDictationService: @unchecked Sendable {
     ///
     /// Lengths only. What was said is in `audit.log` and nowhere else.
     ///
-    /// `ms` is the decode alone. `total_ms` runs from the session's first
-    /// chunk to this line, which is the clock the phone's 8 s wait is on: a
-    /// slow upload shows as a large `total_ms` beside a small `ms`.
+    /// `ms` is the decode, from the final chunk's arrival to the result. That
+    /// is the clock the phone's 8 s wait is on: it starts its timer after it
+    /// has sent the final chunk (`RemoteSpeechSession`). `recv_ms` is first
+    /// chunk to final chunk, so it includes the time spent speaking: it is a
+    /// slow upload only when it is well above `audio_s` × 1000.
     static func transcriptionLogLine(sessionId: UUID,
                                      sampleCount: Int,
                                      chunkCount: Int,
-                                     sinceFirstChunk: TimeInterval,
+                                     receiving: TimeInterval,
                                      elapsed: TimeInterval,
                                      rawLength: Int?,
                                      cleanedLength: Int?,
@@ -109,8 +111,8 @@ final class WhisperDictationService: @unchecked Sendable {
         let session = String(sessionId.uuidString.prefix(8))
         let audio = String(format: "%.1f", Double(sampleCount) / sampleRate)
         var line = "transcribe session=\(session) chunks=\(chunkCount) audio_s=\(audio)"
+            + " recv_ms=\(Int((receiving * 1000).rounded()))"
             + " ms=\(Int((elapsed * 1000).rounded()))"
-            + " total_ms=\(Int((sinceFirstChunk * 1000).rounded()))"
         if let rawLength, let cleanedLength {
             line += " raw_chars=\(rawLength) chars=\(cleanedLength)"
         }
@@ -230,7 +232,7 @@ final class WhisperDictationService: @unchecked Sendable {
             let cleaned = WhisperOutputCleaner.clean(raw)
             log(Self.transcriptionLogLine(sessionId: sessionId, sampleCount: samples.count,
                                           chunkCount: buffer.chunks,
-                                          sinceFirstChunk: Date().timeIntervalSince(buffer.firstChunkAt),
+                                          receiving: started.timeIntervalSince(buffer.firstChunkAt),
                                           elapsed: Date().timeIntervalSince(started),
                                           rawLength: raw.count, cleanedLength: cleaned.count,
                                           error: nil))
@@ -238,7 +240,7 @@ final class WhisperDictationService: @unchecked Sendable {
         } catch {
             log(Self.transcriptionLogLine(sessionId: sessionId, sampleCount: samples.count,
                                           chunkCount: buffer.chunks,
-                                          sinceFirstChunk: Date().timeIntervalSince(buffer.firstChunkAt),
+                                          receiving: started.timeIntervalSince(buffer.firstChunkAt),
                                           elapsed: Date().timeIntervalSince(started),
                                           rawLength: nil, cleanedLength: nil,
                                           error: error.localizedDescription))
