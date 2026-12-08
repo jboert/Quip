@@ -19,9 +19,10 @@ Handoff `docs/superpowers/handoffs/2026-12-08-session-handoff.md`. Board: Q-93 t
   - Keychain: read about once a minute per item instead of every second (`e231a02`, `ee4864f`). Fixed.
   - Polls: nothing is sent to iTerm2 or Terminal.app unless it is running and has finished launching (`59c689f`, `d92d16c`). Fixed in code, not tested by quitting iTerm2.
   - Sidebar New terminal by bundle id; unreadable iTerm2 windows log their AppleScript error number (`74c0d17`).
-- **Installed:** Mac `6532147` (launchd, 2026-12-08 14:14 MST). Primary iPhone `35997ff`; no iOS code has changed since. Stale builds: `mdfind` finds only `/Applications/Quip.app`.
+  - Push, cause found: the Mac sent under its configured bundle id, the phone's token belongs to another. The phone now sends its bundle id and the Mac uses it per device (`26a8680`). Delivery to the phone not yet seen.
+- **Installed:** Mac `26a8680` (launchd, 2026-12-08 14:41 MST) and primary iPhone `26a8680` (1.6.0 (1), Debug). Stale builds: `mdfind` finds only `/Applications/Quip.app`.
 - **Not proven:** why the phone lost iTerm2 for 26 hours on 12-07/08 (Q-93). `7356fdf`'s commit message states a cause as fact; `073d1ec` corrects it.
-- **Still not fixed:** Q-95 (the phone's push token is removed on every send; the cause is not known until a `reason=` line appears) and Q-96 (Mac Whisper answers 4 dictations in 175; `whisper.log` will say why). Q-93's cause is still unproven.
+- **Still not fixed:** Q-96 (Mac Whisper answers 4 dictations in 175; `whisper.log` will say why). Q-93's cause is still unproven.
 - **Review follow-ups not done:** a device kept after a topic mismatch never expires; the cache's generation guard is tested at the store, not at the three readers' call order; no test compiles the iTerm2 scripts (checked once by hand with `osacompile`); `isFinishedLaunching` during iTerm2's window restore at login is unmeasured; the 5 s permission probe still runs with no phone connected.
 - **Smaller, from the log sweep:**
   - `focusWindow: 2 AX windows match on position, size and title — refusing to guess` 8 times in 7 days: a tap on the phone does not bring the window forward when two iTerm2 windows are stacked exactly.

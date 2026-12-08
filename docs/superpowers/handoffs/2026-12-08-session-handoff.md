@@ -211,3 +211,27 @@ checks, QuipMac 1439 tests, QuipiOS 1578 tests, all pass. Not run: QuipWindows
   still unread, and the phone's Mac Permissions row is unchecked.
 - iPhone: `35997ff`, unchanged.
 - Stale builds: none.
+
+## Addendum 3, same day (the push cause)
+
+**Supersedes the install state in Addendum 2.**
+
+- The owner reopened the phone app at 21:21:50Z. A send to iTerm2 landed
+  (`send_text … success=1`, no `DROPPED`, no `SESSION_FETCH` line).
+- `push.log` then named Q-95's cause: `push rejected (prefix=4294A09D)
+  reason=DeviceTokenNotForTopic topic=<the Mac's default bundle id>
+  action=kept-device count=1`. The topic, not the environment.
+- Fix `26a8680` (pushed): `register_push_device` carries an optional
+  `bundleId`; the Mac validates it, stores it with the device and sends that
+  device's pushes under it. Old peers both ways are unaffected.
+- Gate on that tree: harness 24 + 49, QuipMac 1445 tests, QuipiOS 1580 tests,
+  all pass. Not run: QuipWindows, QuipLinux, QuipAndroid.
+- Skepti Cal on `26a8680`: **SHIP WITH FOLLOW-UPS**, no must-fix. Follow-ups
+  are on the board's Q-95 row.
+- Installed: Mac `26a8680` under launchd since 2026-12-08 14:41:26 MST;
+  primary iPhone `26a8680`, 1.6.0 (1), Debug, team D2PM6R797Q. Stale builds:
+  none.
+- Seen after the installs: `device topic set (prefix=4294A09D)` at 21:41:38Z,
+  so the phone is on the new build and the Mac has its topic.
+- Not seen yet: a `push sent to 4294A09D…`, a banner on the phone, a
+  dictation line in `whisper.log`.
