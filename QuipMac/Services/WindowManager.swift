@@ -2018,7 +2018,13 @@ final class WindowManager {
         let asResult = AppleScriptRunner.run(script, cached: true)
         // `.failed` is NOT "no sessions" — see `Iterm2SessionFetch`. Reporting
         // it as an empty list made the caller wipe every good mapping.
-        if let message = asResult.errorMessage { return .failed(reason: "applescript: \(message)") }
+        if let message = asResult.errorMessage {
+            // The number first: it is what tells a revoked Automation grant
+            // (-1743) from a script that would not compile (-2741) or a busy
+            // iTerm2 (-1712), and unlike the message it is not localized.
+            let number = asResult.errorNumber.map { "(\($0))" } ?? ""
+            return .failed(reason: "applescript\(number): \(message)")
+        }
         guard let output = asResult.stringValue else { return .failed(reason: "no-text-result") }
 
         // Windows whose row the script could not produce. Distinct from absent:

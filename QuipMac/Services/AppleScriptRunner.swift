@@ -73,6 +73,9 @@ enum AppleScriptRunner {
         let booleanValue: Bool
         /// The human-readable AppleScript error, if the script failed.
         let errorMessage: String?
+        /// Its number (-1743 not authorized, -2741 compile, -1712 timeout…),
+        /// when AppleScript gave one. The message is localized; this is not.
+        var errorNumber: Int? = nil
 
         var failed: Bool { errorMessage != nil }
     }
@@ -179,7 +182,8 @@ enum AppleScriptRunner {
                 guard fresh.compileAndReturnError(&compileError) else {
                     let message = compileError?[NSAppleScript.errorMessage] as? String
                     return Output(stringValue: nil, booleanValue: false,
-                                  errorMessage: message ?? "AppleScript compile failed")
+                                  errorMessage: message ?? "AppleScript compile failed",
+                                  errorNumber: compileError?[NSAppleScript.errorNumber] as? Int)
                 }
                 // Sources embed window ids; cap growth as windows come and go.
                 if compiledScripts.count >= 64 { compiledScripts.removeAll() }
@@ -194,7 +198,8 @@ enum AppleScriptRunner {
         }
         return Output(stringValue: descriptor?.stringValue,
                       booleanValue: descriptor?.booleanValue ?? false,
-                      errorMessage: message)
+                      errorMessage: message,
+                      errorNumber: error?[NSAppleScript.errorNumber] as? Int)
     }
 
     private static func enterExecution() {
