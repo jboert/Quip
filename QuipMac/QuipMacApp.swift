@@ -2671,7 +2671,10 @@ private static let recentScrapeTTL: TimeInterval = 0.75
                 throw lastError ?? CocoaError(.featureUnsupported)
             }
             let transcriber = WhisperKitTranscriber(kit: kit)
-            self.whisperService = WhisperDictationService(transcriber: transcriber) { msg in
+            self.whisperService = WhisperDictationService(
+                transcriber: transcriber,
+                log: { appendWhisperDiagnostic($0) }
+            ) { msg in
                 // Hop back to Main to use the existing broadcast helper.
                 DispatchQueue.main.async {
                     if let m = msg as? TranscriptResultMessage {

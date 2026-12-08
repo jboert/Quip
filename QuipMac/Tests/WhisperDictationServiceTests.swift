@@ -76,6 +76,62 @@ final class WhisperDictationServiceTests: XCTestCase {
         XCTAssertEqual(fake.lastSampleCount, 1600)
     }
 
+    // MARK: - One whisper.log line per dictation
+
+    /// Collects log lines from whichever thread writes them.
+    final class Lines: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: [String] = []
+        func add(_ line: String) { lock.lock(); stored.append(line); lock.unlock() }
+        var all: [String] { lock.lock(); defer { lock.unlock() }; return stored }
+    }
+
+    /// 2026-12-08: `phone.log` showed Mac Whisper returning nothing for 171 of
+    /// 175 remote dictations in a week, and the Mac had written nothing about
+    /// any of them. One line each now, with what tells the causes apart.
+    func testATranscriptionLogsItsAudioLengthAndResultLengthsButNotTheWords() async {
+        let fake = FakeTranscriber(); fake.canned = "[BLANK_AUDIO] deploy the secret thing"
+        let lines = Lines()
+        let svc = WhisperDictationService(transcriber: fake, log: { lines.add($0) }) { _ in }
+        let sid = UUID()
+        svc.ingest(chunk(sessionId: sid, seq: 0, samples: 24_000))
+        await svc.ingestAsync(chunk(sessionId: sid, seq: 1, samples: 0, isFinal: true))
+
+        XCTAssertEqual(lines.all.count, 1)
+        let line = lines.all[0]
+        XCTAssertTrue(line.hasPrefix("transcribe session=\(sid.uuidString.prefix(8)) audio_s=1.5 ms="), line)
+        XCTAssertTrue(line.contains(" raw_chars=\(fake.canned.count) "), line)
+        XCTAssertTrue(line.hasSuffix(" chars=\(WhisperOutputCleaner.clean(fake.canned).count)"), line)
+        XCTAssertFalse(line.contains("secret"), "what was said belongs in audit.log only")
+        XCTAssertFalse(line.contains("error="))
+    }
+
+    func testAFailedTranscriptionLogsTheError() async {
+        struct Boom: LocalizedError { var errorDescription: String? { "model \"x\" not loaded" } }
+        let fake = FakeTranscriber(); fake.throwError = Boom()
+        let lines = Lines()
+        let svc = WhisperDictationService(transcriber: fake, log: { lines.add($0) }) { _ in }
+        await svc.ingestAsync(chunk(sessionId: UUID(), seq: 0, samples: 800, isFinal: true))
+
+        XCTAssertEqual(lines.all.count, 1)
+        XCTAssertTrue(lines.all[0].hasSuffix(" error=\"model \\\"x\\\" not loaded\""), lines.all[0])
+        XCTAssertFalse(lines.all[0].contains("chars="))
+    }
+
+    /// Audio whose final chunk never came is never transcribed. The phone
+    /// waits 8 s and falls back to its captions; this was invisible too.
+    func testAudioThatNeverGotItsFinalChunkIsLoggedWhenPurged() async {
+        let lines = Lines()
+        let svc = WhisperDictationService(transcriber: FakeTranscriber(), staleWindow: 0,
+                                          log: { lines.add($0) }) { _ in }
+        await svc.ingestAsync(chunk(sessionId: UUID(), seq: 0, samples: 16_000))
+        svc.purgeStaleSessions()
+        XCTAssertEqual(lines.all, ["purged sessions=1 audio_s=1.0 reason=no-final-chunk"])
+
+        svc.purgeStaleSessions()
+        XCTAssertEqual(lines.all.count, 1, "a purge that drops nothing logs nothing")
+    }
+
     func testTranscribeFailurePropagatesAsError() async {
         struct Boom: Error {}
         let fake = FakeTranscriber(); fake.throwError = Boom()

@@ -61,16 +61,57 @@ final class WhisperDictationService: @unchecked Sendable {
 
     private let transcriber: WhisperTranscriber
     private let send: (Any) -> Void
+    private let log: @Sendable (String) -> Void
     private let staleWindow: TimeInterval
     private let queue = DispatchQueue(label: "com.quip.whisper.mac")
     private var sessions: [UUID: SessionBuffer] = [:]
 
+    /// `log` gets one line per transcription and one per purge that dropped
+    /// audio (`whisper.log` in the app). It never gets transcript text.
     init(transcriber: WhisperTranscriber,
          staleWindow: TimeInterval = 30.0,
+         log: @escaping @Sendable (String) -> Void = { _ in },
          send: @escaping (Any) -> Void) {
         self.transcriber = transcriber
         self.staleWindow = staleWindow
+        self.log = log
         self.send = send
+    }
+
+    /// The phone sends 16 kHz mono (`AudioChunkMessage`).
+    static let sampleRate = 16_000.0
+
+    /// One `whisper.log` line for one finished transcription.
+    ///
+    /// Until 2026-12-08 the Mac wrote nothing per dictation, and `phone.log`
+    /// showed Whisper returning nothing for 171 of 175 remote dictations in a
+    /// week with no way to tell why: no audio arrived, the decode took longer
+    /// than the phone's 8 s wait, it produced only placeholder tokens, or it
+    /// threw. The four read differently here: `audio_s`, `ms`, `raw_chars`
+    /// against `chars`, and `error`.
+    ///
+    /// Lengths only. What was said is in `audit.log` and nowhere else.
+    static func transcriptionLogLine(sessionId: UUID,
+                                     sampleCount: Int,
+                                     elapsed: TimeInterval,
+                                     rawLength: Int?,
+                                     cleanedLength: Int?,
+                                     error: String?) -> String {
+        let session = String(sessionId.uuidString.prefix(8))
+        let audio = String(format: "%.1f", Double(sampleCount) / sampleRate)
+        var line = "transcribe session=\(session) audio_s=\(audio) ms=\(Int((elapsed * 1000).rounded()))"
+        if let rawLength, let cleanedLength {
+            line += " raw_chars=\(rawLength) chars=\(cleanedLength)"
+        }
+        if let error {
+            let safe = error
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+                .replacingOccurrences(of: "\n", with: "\\n")
+                .replacingOccurrences(of: "\r", with: "\\r")
+            line += " error=\"\(safe)\""
+        }
+        return line
     }
 
     /// Number of times a chunk was decoded while on the main thread.
@@ -137,9 +178,17 @@ final class WhisperDictationService: @unchecked Sendable {
     }
 
     func purgeStaleSessions() {
-        queue.sync {
+        let dropped: (sessions: Int, samples: Int) = queue.sync {
             let cutoff = Date().addingTimeInterval(-staleWindow)
+            let stale = sessions.filter { $0.value.lastTouched <= cutoff }
             sessions = sessions.filter { $0.value.lastTouched > cutoff }
+            return (stale.count, stale.values.reduce(0) { $0 + $1.samples.count })
+        }
+        // Audio that never got its final chunk is a dictation the phone gave
+        // up on: it is never transcribed, and nothing else records that.
+        if dropped.sessions > 0 {
+            let audio = String(format: "%.1f", Double(dropped.samples) / Self.sampleRate)
+            log("purged sessions=\(dropped.sessions) audio_s=\(audio) reason=no-final-chunk")
         }
     }
 
@@ -149,6 +198,7 @@ final class WhisperDictationService: @unchecked Sendable {
             sessions.removeValue(forKey: sessionId)
             return s
         }
+        let started = Date()
         do {
             let raw = try await transcriber.transcribe(audioArray: samples)
             // WhisperKit emits placeholder tokens like `[BLANK_AUDIO]`,
@@ -156,8 +206,16 @@ final class WhisperDictationService: @unchecked Sendable {
             // typed verbatim into the user's terminal as garbage if we
             // ship them through. Strip before sending.
             let cleaned = WhisperOutputCleaner.clean(raw)
+            log(Self.transcriptionLogLine(sessionId: sessionId, sampleCount: samples.count,
+                                          elapsed: Date().timeIntervalSince(started),
+                                          rawLength: raw.count, cleanedLength: cleaned.count,
+                                          error: nil))
             send(TranscriptResultMessage(sessionId: sessionId, text: cleaned, error: nil))
         } catch {
+            log(Self.transcriptionLogLine(sessionId: sessionId, sampleCount: samples.count,
+                                          elapsed: Date().timeIntervalSince(started),
+                                          rawLength: nil, cleanedLength: nil,
+                                          error: error.localizedDescription))
             send(TranscriptResultMessage(sessionId: sessionId, text: "",
                                          error: error.localizedDescription))
         }
