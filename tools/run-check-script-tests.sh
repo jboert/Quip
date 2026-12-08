@@ -55,8 +55,9 @@ done
 # `application id "com.googlecode.iterm2"`.
 #
 # What this grep cannot see: a name built at run time. A script that
-# interpolates `TerminalApp.rawValue` into `tell application "\(…)"` (the Mac
-# sidebar's New terminal does) is still by name.
+# interpolates `TerminalApp.rawValue` into `tell application "\(…)"` would be by
+# name. The Mac sidebar's New terminal used to; it now uses
+# `TerminalApp.bundleIdentifier` (Q-93), and a test asserts the text.
 # PasteTextScriptTests names the by-name form on purpose, to assert it is gone.
 checks=$((checks + 1))
 by_name="$(grep -rniE 'app(lication)? +\\?"iTerm' QuipMac Shared --include='*.swift' \

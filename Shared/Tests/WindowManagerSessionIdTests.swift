@@ -336,5 +336,49 @@ final class WindowManagerSessionIdTests: XCTestCase {
             WindowManager.sessionFetchFailureLine(streak: 60, reason: ""),
             "SESSION_FETCH failed streak=60 action=kept-last-good-mapping")
     }
+
+    // MARK: - iTerm2 session script output parser (Q-93)
+
+    func testParseOkRows() {
+        let out = "COUNT\t1\n7\t0,0,10,20\tUUID-7\t/dev/ttys007\n"
+        guard case .ok(let s, let u, let e) = WindowManager.parseIterm2SessionOutput(out) else { return XCTFail() }
+        XCTAssertEqual(s.count, 1)
+        XCTAssertEqual(s[0].windowNumber, 7)
+        XCTAssertEqual(s[0].bounds, CGRect(x: 0, y: 0, width: 10, height: 20))
+        XCTAssertTrue(u.isEmpty && e.isEmpty)
+    }
+
+    func testParseErrorWithWidKeepsWindowUnreadableWithAndWithoutNumber() {
+        guard case .ok(_, let u1, let e1) = WindowManager.parseIterm2SessionOutput("COUNT\t1\nERROR\t9\n")
+        else { return XCTFail() }
+        XCTAssertEqual(u1, [9]); XCTAssertTrue(e1.isEmpty)
+        guard case .ok(_, let u2, let e2) = WindowManager.parseIterm2SessionOutput("COUNT\t1\nERROR\t9\t-1728\n")
+        else { return XCTFail() }
+        XCTAssertEqual(u2, [9]); XCTAssertEqual(e2, [9: -1728])
+    }
+
+    func testParseErrorWithoutUsableIdFailsAndCarriesNumber() {
+        guard case .failed(let reason) = WindowManager.parseIterm2SessionOutput("COUNT\t2\nERROR\t-1\t-1728\n")
+        else { return XCTFail() }
+        XCTAssertEqual(reason, "window-without-id error=-1728")
+        guard case .failed(let bare) = WindowManager.parseIterm2SessionOutput("COUNT\t2\nERROR\t-1\n")
+        else { return XCTFail() }
+        XCTAssertEqual(bare, "window-without-id error=unknown")
+    }
+
+    func testParseCountZeroIsOkEmptyAndCountWithNoRowsFails() {
+        guard case .ok(let s, let u, _) = WindowManager.parseIterm2SessionOutput("COUNT\t0\n") else { return XCTFail() }
+        XCTAssertTrue(s.isEmpty && u.isEmpty)
+        guard case .failed = WindowManager.parseIterm2SessionOutput("COUNT\t3\n") else { return XCTFail() }
+    }
+
+    func testPartialLineKeepsBareUnreadableTokenAndAddsErrorsField() {
+        XCTAssertEqual(
+            WindowManager.sessionFetchPartialLine(unreadable: [9, 12], errorNumbers: [:]),
+            "SESSION_FETCH partial unreadable=9,12 action=kept-their-mappings")
+        XCTAssertEqual(
+            WindowManager.sessionFetchPartialLine(unreadable: [9, 12], errorNumbers: [12: -1728, 9: -10000]),
+            "SESSION_FETCH partial unreadable=9,12 errors=9:-10000,12:-1728 action=kept-their-mappings")
+    }
 }
 #endif

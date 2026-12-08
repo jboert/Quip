@@ -1781,7 +1781,12 @@ final class WindowManager {
         /// those windows produced no row, and treating that as "this window has
         /// no session" is the same defect as `.failed` at per-window scale.
         /// Their existing mappings must be preserved, not cleared.
-        case ok([Iterm2SessionInfo], unreadableWindows: Set<CGWindowID>)
+        ///
+        /// `errorNumbers` holds the AppleScript error number the script reported
+        /// for a window (e.g. -1728), where it reported one. It is evidence for
+        /// the log only; nothing acts on it.
+        case ok([Iterm2SessionInfo], unreadableWindows: Set<CGWindowID>,
+                errorNumbers: [CGWindowID: Int] = [:])
         /// The AppleScript errored — a busy iTerm2, an AppleEvent timeout, or a
         /// consent prompt nobody has answered. Not evidence about sessions.
         ///
@@ -1965,7 +1970,6 @@ final class WindowManager {
     }
 
     nonisolated static func fetchIterm2SessionIds() -> Iterm2SessionFetch {
-        var result: [Iterm2SessionInfo] = []
         // bounds of w returns {left, top, right, bottom} in screen coordinates
         // with top-left origin — same as CGWindowList. We join the four with
         // commas and use TAB to separate from the UUID so titles (or UUIDs
@@ -1982,10 +1986,11 @@ final class WindowManager {
         // But swallowing silently is how the SAME bug survived at per-window
         // scale: a window that threw simply produced no row, and the apply side
         // reads a missing row as "this window has no session" and clears it. So
-        // the catch now REPORTS — `ERROR\t<wid>` — and the caller preserves those
+        // the catch now REPORTS — `ERROR\t<wid>\t<errNum>` — and the caller preserves those
         // windows instead of unmapping them. `wid` is seeded before the `try` so
         // a window that fails at `id of w` reports -1, which is unattributable
-        // and forces the whole pass to `.failed`.
+        // and forces the whole pass to `.failed`. `errNum` is the AppleScript
+        // error number (e.g. -1728), so the log says WHY a window was unreadable.
         //
         // The COUNT header separates "iTerm2 has no windows" (clear the stale
         // ids — correct) from "we read nothing from N windows" (keep them).
@@ -2007,8 +2012,8 @@ final class WindowManager {
                         end try
                     end tell
                     set output to output & wid & "\\t" & l & "," & t & "," & r & "," & b & "\\t" & uid & "\\t" & ttyPath & linefeed
-                on error
-                    set output to output & "ERROR\\t" & wid & linefeed
+                on error errMsg number errNum
+                    set output to output & "ERROR\\t" & wid & "\\t" & errNum & linefeed
                 end try
             end repeat
         end tell
@@ -2026,6 +2031,15 @@ final class WindowManager {
             return .failed(reason: "applescript\(number): \(message)")
         }
         guard let output = asResult.stringValue else { return .failed(reason: "no-text-result") }
+        return parseIterm2SessionOutput(output)
+    }
+
+    /// Pure parser for the `fetchIterm2SessionIds` script's output, split out so
+    /// every row shape can be tested without iTerm2. An `ERROR` row has an
+    /// optional third field (the AppleScript error number); older output has none.
+    nonisolated static func parseIterm2SessionOutput(_ output: String) -> Iterm2SessionFetch {
+        var result: [Iterm2SessionInfo] = []
+        var errorNumbers: [CGWindowID: Int] = [:]
 
         // Windows whose row the script could not produce. Distinct from absent:
         // absent means "iTerm2 does not have this window", unreadable means "we
@@ -2046,11 +2060,16 @@ final class WindowManager {
                 // not be preserved selectively — nothing names the window to
                 // spare. Keeping every mapping is the safe read of "we learned
                 // nothing", which is exactly `.failed`.
+                let number = parts.count >= 3
+                    ? Int(parts[2].trimmingCharacters(in: .whitespaces)) : nil
                 guard parts.count >= 2,
                       let wid = Int(parts[1].trimmingCharacters(in: .whitespaces)),
                       wid > 0
-                else { return .failed(reason: "window-without-id") }
+                else {
+                    return .failed(reason: "window-without-id error=\(number.map(String.init) ?? "unknown")")
+                }
                 unreadable.insert(CGWindowID(wid))
+                if let number { errorNumbers[CGWindowID(wid)] = number }
                 continue
             }
             // wid, coords, uid required; tty optional (older iTerm).
@@ -2074,7 +2093,7 @@ final class WindowManager {
             let count = reportedWindowCount.map(String.init) ?? "unknown"
             return .failed(reason: "no-rows window-count=\(count)")
         }
-        return .ok(result, unreadableWindows: unreadable)
+        return .ok(result, unreadableWindows: unreadable, errorNumbers: errorNumbers)
     }
 
     /// Apply pre-fetched subtitles to windows. Call on main.
@@ -2191,6 +2210,21 @@ final class WindowManager {
         return line + " reason=\"\(safe)\""
     }
 
+    /// One `SESSION_FETCH partial` line. `unreadable=<ids>` is a documented bare
+    /// token and stays exactly as it was; the AppleScript error numbers ride in
+    /// a separate `errors=<wid>:<num>,…` field after it, omitted when none.
+    nonisolated static func sessionFetchPartialLine(unreadable: Set<CGWindowID>,
+                                                    errorNumbers: [CGWindowID: Int]) -> String {
+        let ids = unreadable.sorted().map(String.init).joined(separator: ",")
+        var line = "SESSION_FETCH partial unreadable=\(ids)"
+        if !errorNumbers.isEmpty {
+            let pairs = errorNumbers.sorted { $0.key < $1.key }
+                .map { "\($0.key):\($0.value)" }.joined(separator: ",")
+            line += " errors=\(pairs)"
+        }
+        return line + " action=kept-their-mappings"
+    }
+
     /// Apply a fetch outcome. A `.failed` pass is dropped on the floor: the
     /// last good mapping is a better answer than no mapping, and the poll runs
     /// again shortly. `.ok` (including `.ok([])`) is applied as truth.
@@ -2200,7 +2234,7 @@ final class WindowManager {
     /// iTerm2 — looks exactly like a healthy system from the outside, while
     /// every send runs against ids nothing is refreshing any more.
     func applyIterm2SessionFetch(_ fetch: Iterm2SessionFetch) {
-        guard case .ok(let sessions, let unreadable) = fetch else {
+        guard case .ok(let sessions, let unreadable, let errorNumbers) = fetch else {
             var reason = ""
             if case .failed(let why) = fetch { reason = why }
             failedSessionFetchStreak += 1
@@ -2218,8 +2252,8 @@ final class WindowManager {
         if !unreadable.isEmpty {
             // Not a throttled streak: this is per-pass and self-limiting, and it
             // names windows whose mapping is deliberately older than the rest.
-            let ids = unreadable.sorted().map(String.init).joined(separator: ",")
-            appendSessionMapLog("SESSION_FETCH partial unreadable=\(ids) action=kept-their-mappings")
+            appendSessionMapLog(Self.sessionFetchPartialLine(
+                unreadable: unreadable, errorNumbers: errorNumbers))
         }
         applyIterm2SessionIds(sessions, preserving: unreadable)
     }
