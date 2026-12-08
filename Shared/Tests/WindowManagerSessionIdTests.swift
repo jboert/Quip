@@ -191,7 +191,7 @@ final class WindowManagerSessionIdTests: XCTestCase {
         ], unreadableWindows: []))
         XCTAssertEqual(wm.windows[0].iterm2SessionId, "UUID-808", "precondition")
 
-        wm.applyIterm2SessionFetch(.failed)
+        wm.applyIterm2SessionFetch(.failed(reason: "applescript: timed out"))
 
         XCTAssertEqual(wm.windows[0].iterm2SessionId, "UUID-808",
                        "A failed AppleScript must leave the last good mapping alone")
@@ -298,6 +298,42 @@ final class WindowManagerSessionIdTests: XCTestCase {
                        "The unread window keeps its own session")
         XCTAssertNil(wm.windows[0].iterm2SessionId,
                      "A uuid held by a preserved window must not be re-claimed")
+    }
+
+    // MARK: - A failed fetch says why
+
+    /// 2026-12-08: after a reboot the fetch failed 29,280 times in a row (16
+    /// hours, every phone send dropped) and each logged line read only
+    /// `SESSION_FETCH failed streak=N`. The AppleScript error was thrown away
+    /// one call above the log, so nothing on disk could tell a stuck by-name
+    /// lookup from a revoked Automation grant.
+    func testFailedFetchLineCarriesTheReason() {
+        XCTAssertEqual(
+            WindowManager.sessionFetchFailureLine(
+                streak: 30,
+                reason: "applescript: Expected end of line but found identifier."),
+            "SESSION_FETCH failed streak=30 action=kept-last-good-mapping "
+            + "reason=\"applescript: Expected end of line but found identifier.\"")
+    }
+
+    /// The reason is the last field and the only quoted one, so a reader that
+    /// splits on spaces still finds `streak=` and `action=` where they were.
+    /// An AppleScript error can carry quotes and newlines; neither may end the
+    /// field early or start a second line.
+    func testFailedFetchLineEscapesTheReason() {
+        let line = WindowManager.sessionFetchFailureLine(
+            streak: 1, reason: "applescript: Can't get \"x\".\nDROPPED op=forged")
+        XCTAssertEqual(
+            line,
+            "SESSION_FETCH failed streak=1 action=kept-last-good-mapping "
+            + "reason=\"applescript: Can't get \\\"x\\\".\\nDROPPED op=forged\"")
+        XCTAssertFalse(line.contains("\n"), "one failure is one line")
+    }
+
+    func testFailedFetchLineWithoutAReasonKeepsItsOldShape() {
+        XCTAssertEqual(
+            WindowManager.sessionFetchFailureLine(streak: 60, reason: ""),
+            "SESSION_FETCH failed streak=60 action=kept-last-good-mapping")
     }
 }
 #endif

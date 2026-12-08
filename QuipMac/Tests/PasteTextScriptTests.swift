@@ -129,4 +129,18 @@ final class PasteTextScriptTests: XCTestCase {
         let script = KeystrokeInjector.pasteTextScript(iterm2SessionId: "X", pressReturn: false)
         XCTAssertTrue(script.contains("tell process \"iTerm2\""))
     }
+
+    /// 2026-12-08: AppleScript remembers, for the life of the process, that an
+    /// application NAME did not resolve. Quip starts at login, and when its
+    /// first iTerm2 script compiled before the name resolved, every later
+    /// `tell application "iTerm2"` failed to compile (-2741) until Quip was
+    /// restarted: no phone send reached iTerm2 for 16 hours. A bundle id is
+    /// looked up again on every compile. `tools/run-check-script-tests.sh`
+    /// holds every script to this; this pins the one the phone's send uses.
+    func test_addressesITermByBundleIdNotByName() {
+        let script = KeystrokeInjector.pasteTextScript(iterm2SessionId: "X", pressReturn: false)
+        XCTAssertTrue(script.contains("tell application id \"com.googlecode.iterm2\""))
+        XCTAssertFalse(script.contains("application \"iTerm2\""),
+                       "a by-name target can stay unresolvable until Quip restarts")
+    }
 }

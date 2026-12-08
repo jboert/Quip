@@ -1784,7 +1784,12 @@ final class WindowManager {
         case ok([Iterm2SessionInfo], unreadableWindows: Set<CGWindowID>)
         /// The AppleScript errored — a busy iTerm2, an AppleEvent timeout, or a
         /// consent prompt nobody has answered. Not evidence about sessions.
-        case failed
+        ///
+        /// `reason` is what went wrong, for `injection.log`. It was not kept
+        /// until 2026-12-08, and a fetch that failed 29,280 times in a row said
+        /// nothing about why: finding the stuck by-name lookup took a probe
+        /// outside the app when one log line would have named it.
+        case failed(reason: String)
     }
 
     /// One terminal window's directory info: the basename for display plus the
@@ -1803,7 +1808,7 @@ final class WindowManager {
         // iTerm2 subtitles via AppleScript
         let script = """
         set output to ""
-        tell application "iTerm2"
+        tell application id "com.googlecode.iterm2"
             repeat with w in windows
                 try
                     set wid to id of w
@@ -1854,7 +1859,7 @@ final class WindowManager {
     /// list if iTerm2 isn't running (rather than launching it).
     nonisolated static func fetchAllITermWindows() -> [ITermWindowDescriptor] {
         // Guard first so we don't auto-launch iTerm2 just to scan.
-        // `is running` on `application "iTerm2"` still loads the AE dictionary
+        // `is running` on the iTerm2 application object still loads the AE dictionary
         // which can spawn the app on some systems, so we route through System
         // Events' process list instead.
         let runningCheck = """
@@ -1871,7 +1876,7 @@ final class WindowManager {
         // wouldn't be safe — cwds and titles routinely contain it.
         let script = """
         set output to ""
-        tell application "iTerm2"
+        tell application id "com.googlecode.iterm2"
             repeat with w in windows
                 try
                     set wid to id of w
@@ -1939,7 +1944,7 @@ final class WindowManager {
     /// AppleScript `id`, which is the same number as CGWindowID.
     nonisolated static func unminimizeITermWindow(windowNumber: Int) -> Bool {
         let script = """
-        tell application "iTerm2"
+        tell application id "com.googlecode.iterm2"
             try
                 set w to first window whose id is \(windowNumber)
                 if miniaturized of w then set miniaturized of w to false
@@ -1986,7 +1991,7 @@ final class WindowManager {
         // ids — correct) from "we read nothing from N windows" (keep them).
         let script = """
         set output to ""
-        tell application "iTerm2"
+        tell application id "com.googlecode.iterm2"
             set output to "COUNT\\t" & (count of windows) & linefeed
             repeat with w in windows
                 set wid to -1
@@ -2013,7 +2018,8 @@ final class WindowManager {
         let asResult = AppleScriptRunner.run(script, cached: true)
         // `.failed` is NOT "no sessions" — see `Iterm2SessionFetch`. Reporting
         // it as an empty list made the caller wipe every good mapping.
-        guard !asResult.failed, let output = asResult.stringValue else { return .failed }
+        if let message = asResult.errorMessage { return .failed(reason: "applescript: \(message)") }
+        guard let output = asResult.stringValue else { return .failed(reason: "no-text-result") }
 
         // Windows whose row the script could not produce. Distinct from absent:
         // absent means "iTerm2 does not have this window", unreadable means "we
@@ -2037,7 +2043,7 @@ final class WindowManager {
                 guard parts.count >= 2,
                       let wid = Int(parts[1].trimmingCharacters(in: .whitespaces)),
                       wid > 0
-                else { return .failed }
+                else { return .failed(reason: "window-without-id") }
                 unreadable.insert(CGWindowID(wid))
                 continue
             }
@@ -2058,7 +2064,10 @@ final class WindowManager {
         // Nothing usable, nothing named, and iTerm2 did not tell us it has zero
         // windows: we learned nothing about anything. This is the `.ok([])` that
         // used to wipe every mapping in one pass.
-        if result.isEmpty && unreadable.isEmpty && reportedWindowCount != 0 { return .failed }
+        if result.isEmpty && unreadable.isEmpty && reportedWindowCount != 0 {
+            let count = reportedWindowCount.map(String.init) ?? "unknown"
+            return .failed(reason: "no-rows window-count=\(count)")
+        }
         return .ok(result, unreadableWindows: unreadable)
     }
 
@@ -2165,6 +2174,17 @@ final class WindowManager {
     /// writes to within minutes of a revoked Automation grant.
     private static let sessionFetchLogEvery = 30
 
+    /// One `SESSION_FETCH failed` line. Pure and static so the format is
+    /// testable. `reason` goes last, quoted and escaped like `msg` on a
+    /// `DROPPED` line, and through `SecretRedactor` (an AppleScript error can
+    /// quote what it choked on).
+    nonisolated static func sessionFetchFailureLine(streak: Int, reason: String) -> String {
+        let line = "SESSION_FETCH failed streak=\(streak) action=kept-last-good-mapping"
+        guard !reason.isEmpty else { return line }
+        let safe = KeystrokeInjector.injectionLogValue(SecretRedactor.redact(reason))
+        return line + " reason=\"\(safe)\""
+    }
+
     /// Apply a fetch outcome. A `.failed` pass is dropped on the floor: the
     /// last good mapping is a better answer than no mapping, and the poll runs
     /// again shortly. `.ok` (including `.ok([])`) is applied as truth.
@@ -2175,12 +2195,13 @@ final class WindowManager {
     /// every send runs against ids nothing is refreshing any more.
     func applyIterm2SessionFetch(_ fetch: Iterm2SessionFetch) {
         guard case .ok(let sessions, let unreadable) = fetch else {
+            var reason = ""
+            if case .failed(let why) = fetch { reason = why }
             failedSessionFetchStreak += 1
             if failedSessionFetchStreak == 1
                 || failedSessionFetchStreak % Self.sessionFetchLogEvery == 0 {
-                appendSessionMapLog(
-                    "SESSION_FETCH failed streak=\(failedSessionFetchStreak) "
-                    + "action=kept-last-good-mapping")
+                appendSessionMapLog(Self.sessionFetchFailureLine(
+                    streak: failedSessionFetchStreak, reason: reason))
             }
             return
         }

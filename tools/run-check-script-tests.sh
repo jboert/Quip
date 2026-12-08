@@ -41,6 +41,22 @@ for spec in QuipiOS/project.yml QuipMac/project.yml; do
         "$spec must keep intermediate groups so nested sources stay under their parents"
 done
 
+# AppleScript remembers, for the life of the process, that an application NAME
+# did not resolve. Quip starts at login, sometimes before LaunchServices can
+# resolve "iTerm2"; every later `tell application "iTerm2"` then failed to
+# compile (-2741) until Quip was restarted, and no phone send reached iTerm2
+# (16 hours on 2026-12-08). A bundle id is looked up again on every compile, so
+# every script addresses iTerm2 as `application id "com.googlecode.iterm2"`.
+# PasteTextScriptTests names the by-name form on purpose, to assert it is gone.
+checks=$((checks + 1))
+by_name="$(grep -rnE 'application \\?"iTerm2?\\?"' QuipMac --include='*.swift' \
+    --exclude=PasteTextScriptTests.swift || true)"
+if [ -n "$by_name" ]; then
+    echo "FAIL: AppleScript must address iTerm2 by bundle id, not by name:"
+    echo "$by_name" | cut -c1-160 | head -5
+    failures=$((failures + 1))
+fi
+
 # Under `set -o pipefail`, grep -q exits early after matching watchOS and can
 # SIGPIPE simctl, making a machine with Watch runtimes take the no-Watch path.
 expect_absent 'simctl list runtimes.*\|.*grep -q' tools/check.sh \
