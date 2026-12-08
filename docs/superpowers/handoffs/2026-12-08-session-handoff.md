@@ -312,3 +312,37 @@ checks, QuipMac 1439 tests, QuipiOS 1578 tests, all pass. Not run: QuipWindows
   guard's list; the phone-side rule that would close it; no caption length in
   the phone log; the model in memory from launch; a failed load pins small.en;
   a hung load has no retry.
+
+## Addendum 6, same day (live dictation by the owner)
+
+**Supersedes the install state in Addendum 5.**
+
+- Q-96 is confirmed on real dictations. After the Mac install of `cfcedd6`:
+  8 `transcribe` lines, none empty, no errors, 894 to 1182 ms; the phone
+  logged `used=whisper` for each one that resolved.
+- That traffic showed a phone bug (board Q-100): a dictation vanished when the
+  next press began before the Mac answered. Fixed in `736899a`
+  (`RemoteDictationLedger`), 9 tests, the suite fails with the keeping line
+  removed. Gate: harness 24 + 49, QuipiOS 1589, all pass.
+- Skepti Cal on `736899a`: **SHIP WITH FOLLOW-UPS**, no must-fix. It confirmed
+  the reading of the old failure and added one cause the commit message
+  omits: the old completion also returned early on a token mismatch.
+  Follow-ups are on the Q-100 row. It also recounted the commit's numbers:
+  3689 presses and 2746 results are right; "919 followed by another press"
+  is 953 by a plain scan, and 919 + 50 does not equal the 943 unresolved, so
+  those two counts are not reliable.
+- The phone build was installed on the owner's word before that verdict came
+  back. Installing replaces the running app, which the owner saw as a crash
+  at 23:18:01Z. It was not one: no new crash report on the phone, and the
+  relaunched app (same process since) dictated at 23:18:08Z.
+- New and open (board Q-101): on the new phone build, one of the first two
+  dictations lost its final audio chunk (Mac: `purged … reason=no-final-chunk`;
+  phone: 8 s wait, then captions). Cause not known. Nothing in the chunk
+  sending code changed in `736899a`, but that is not proof.
+- Also seen once: the Mac's text was shorter than the phone's captions (27
+  against 41 characters, 12 s after a relaunch, the Mac had 2.9 s of audio).
+  The new `caption_chars` field is there to watch this.
+- Installed: Mac `cfcedd6`; iPhone `736899a`, 1.6.0 (1), Debug, team
+  D2PM6R797Q. Stale builds: none (the gate's two DerivedData folders removed).
+- Not seen: a `late=1` line (the double press on the fixed build), the push
+  banner on the phone.
