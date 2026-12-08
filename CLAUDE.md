@@ -5,7 +5,7 @@
 All Mac diagnostic logs live under `~/Library/Logs/Quip/`. They survive reboots and are indexed by `Console.app` (filter on "Quip"). The main append-only files are:
 
 - `~/Library/Logs/Quip/websocket.log` — WS handshake / message arrival, oversized-drop notices, auth events
-- `~/Library/Logs/Quip/push.log` — APNs push pipeline (the "I didn't get a notification" debugging path)
+- `~/Library/Logs/Quip/push.log` — APNs push pipeline (the "I didn't get a notification" debugging path). `removed device (prefix=…) reason=<APNs reason> status=<http>` says why a registration was dropped; `push rejected (prefix=…) reason=DeviceTokenNotForTopic topic=<topic> action=kept-device count=N` means the token is good but the Mac's topic is wrong (throttled to one line per 30 min)
 - `~/Library/Logs/Quip/kokoro.log` — Kokoro TTS daemon lifecycle and synth events
 - `~/Library/Logs/Quip/whisper.log` — WhisperKit setup (`setup attempt=…`, `model=… loaded`, `state=ready`) and one line per remote dictation: `transcribe session=<8 hex> chunks=… audio_s=… ms=… total_ms=… raw_chars=… chars=…` or `… error="…"`, plus `purged sessions=N audio_s=… reason=no-final-chunk` for audio the phone never finished sending and `dropped session=… reason=no-service state=…` for audio that arrived while WhisperKit was loading or failed. The "remote dictation used the phone's captions" path: `audio_s=0.0` is no audio, `total_ms` (first chunk to result) over 8000 is the phone giving up first, `ms` is the decode alone, `raw_chars` above `chars=0` is placeholder tokens only. No line at all for a dictation means its audio never reached the Mac. Lengths only, never the words.
 - `~/Library/Logs/Quip/qa-mode.log` — QA-mode pair lifecycle (set/clear/lost) + throttled broadcast_filter window counts

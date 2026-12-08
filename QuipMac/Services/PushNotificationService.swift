@@ -18,6 +18,30 @@ func quipPushLog(_ message: String) {
     }
 }
 
+/// Q-95: rate limit for the "token rejected for this topic" line. Keyed on
+/// device prefix + reason; the first rejection logs at once, then at most one
+/// line per `interval` with the running count. 30 min: a rejection repeats on
+/// every push (every prompt), so unthrottled it floods the log, while the
+/// config error it reports does not change from minute to minute; at most 48
+/// lines a day per device and reason.
+struct TopicRejectionThrottle {
+    let interval: TimeInterval
+    private var lastLogged: [String: Date] = [:]
+    private var counts: [String: Int] = [:]
+
+    init(interval: TimeInterval = 30 * 60) { self.interval = interval }
+
+    /// Records one rejection. Returns the total count so far when a line is
+    /// due, nil when it is suppressed.
+    mutating func note(prefix: String, reason: String, at now: Date) -> Int? {
+        let key = "\(prefix)|\(reason)"
+        counts[key, default: 0] += 1
+        if let last = lastLogged[key], now.timeIntervalSince(last) < interval { return nil }
+        lastLogged[key] = now
+        return counts[key]
+    }
+}
+
 /// A single iOS device registered to receive pushes from this Mac.
 /// Keyed on the APNs device token (uppercase hex). `environment` matches
 /// the aps-environment entitlement the iOS app was signed with — a
@@ -358,15 +382,45 @@ final class PushNotificationService {
         persist()
     }
 
+    /// The existing `removed device (prefix=XXXXXXXX)` line with the APNs
+    /// reason and HTTP status appended, so current greps still match.
+    nonisolated static func removedDeviceLine(prefix: String, reason: String, status: Int?) -> String {
+        "removed device (prefix=\(prefix)) reason=\(reason)" + (status.map { " status=\($0)" } ?? "")
+    }
+
+    /// The line for a token APNs rejected for the topic this Mac used.
+    nonisolated static func topicRejectedLine(prefix: String, topic: String, count: Int) -> String {
+        "push rejected (prefix=\(prefix)) reason=DeviceTokenNotForTopic topic=\(topic) action=kept-device count=\(count)"
+    }
+
+    private var topicRejectionThrottle = TopicRejectionThrottle()
+
+    /// One place for a failed send: a dead token removes the device (reason and
+    /// status logged); a topic mismatch keeps it and says which topic the Mac
+    /// used (throttled); anything else is logged as before.
+    func handleSendFailure(_ error: Error, token: String, logPrefix: String, suffix: String = "") {
+        let prefix = String(token.uppercased().prefix(8))
+        switch error as? APNsError {
+        case .unregistered(let status, let reason)?:
+            removeDevice(token: token, reason: reason, status: status)
+        case .deviceTokenNotForTopic(let topic)?:
+            if let count = topicRejectionThrottle.note(prefix: prefix, reason: "DeviceTokenNotForTopic", at: Date()) {
+                quipPushLog(Self.topicRejectedLine(prefix: prefix, topic: topic, count: count))
+            }
+        default:
+            quipPushLog("\(logPrefix) failed for \(prefix)…\(suffix): \(error)")
+        }
+    }
+
     /// Drop a device. Called on APNs 410/BadDeviceToken responses (the iOS
     /// app was uninstalled or notifications turned off) and from manual
     /// "forget this device" UI if we ever add it.
-    func removeDevice(token: String) {
+    func removeDevice(token: String, reason: String = "manual", status: Int? = nil) {
         let normalized = token.uppercased()
         let before = devices.count
         devices.removeAll { $0.token == normalized }
         if devices.count != before {
-            quipPushLog("removed device (prefix=\(normalized.prefix(8)))")
+            quipPushLog(Self.removedDeviceLine(prefix: String(normalized.prefix(8)), reason: reason, status: status))
             preferences.removeValue(forKey: normalized)
             persist()
             persistPreferences()
@@ -570,12 +624,10 @@ final class PushNotificationService {
                         collapseId: collapse
                     )
                     quipPushLog("swrm push sent to \(capturedToken.prefix(8))… task=\(taskId)")
-                } catch APNsError.unregistered {
-                    await MainActor.run {
-                        self.removeDevice(token: capturedToken)
-                    }
                 } catch {
-                    quipPushLog("swrm push failed for \(capturedToken.prefix(8))…: \(error)")
+                    await MainActor.run {
+                        self.handleSendFailure(error, token: capturedToken, logPrefix: "swrm push")
+                    }
                 }
             }
         }
@@ -832,12 +884,10 @@ final class PushNotificationService {
                         collapseId: collapse
                     )
                     quipPushLog("push sent to \(capturedToken.prefix(8))… for \(sentIds) (\(mine.count) window\(mine.count == 1 ? "" : "s"))")
-                } catch APNsError.unregistered {
-                    await MainActor.run {
-                        self.removeDevice(token: capturedToken)
-                    }
                 } catch {
-                    quipPushLog("push failed for \(capturedToken.prefix(8))…: \(error)")
+                    await MainActor.run {
+                        self.handleSendFailure(error, token: capturedToken, logPrefix: "push")
+                    }
                 }
             }
         }
