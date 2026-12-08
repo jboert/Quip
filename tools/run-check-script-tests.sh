@@ -27,12 +27,19 @@ expect_absent() {
     fi
 }
 
-# XcodeGen 2.46 plus intermediate grouping hoists the `.` source beneath a
-# physical `..` group because this target also imports ../Shared. Config files
-# then resolve at the repository root. Flat groups keep Signing.xcconfig beside
-# project.yml, which is where both direct builds and tools/check.sh need it.
-expect_present '^  createIntermediateGroups: false$' QuipiOS/project.yml \
-    "QuipiOS must keep flat XcodeGen groups so Signing.xcconfig resolves locally"
+# Q-92 — neither Apple spec may take its own directory (`path: .`) as a source.
+# With `.` plus ../Shared, XcodeGen lists the app's folders under two groups
+# (2.46: Xcode 27.2 refuses to open the iOS project) or under a group nothing
+# parents (2.49: the Mac build stops at "Build input files cannot be found").
+# Each spec names its folders instead, and intermediate groups keep nested
+# sources (QuipLiveActivity/Shared, Services/ClaudeHook/*.swift) under their
+# parents. Signing.xcconfig still resolves beside QuipiOS/project.yml.
+for spec in QuipiOS/project.yml QuipMac/project.yml; do
+    expect_absent '^ *- (path: )?"?\."? *$' "$spec" \
+        "$spec must name its source folders, not take \`.\` as a source"
+    expect_present '^  createIntermediateGroups: true$' "$spec" \
+        "$spec must keep intermediate groups so nested sources stay under their parents"
+done
 
 # Under `set -o pipefail`, grep -q exits early after matching watchOS and can
 # SIGPIPE simctl, making a machine with Watch runtimes take the no-Watch path.
