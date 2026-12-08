@@ -1787,8 +1787,8 @@ final class WindowManager {
         ///
         /// `reason` is what went wrong, for `injection.log`. It was not kept
         /// until 2026-12-08, and a fetch that failed 29,280 times in a row said
-        /// nothing about why: finding the stuck by-name lookup took a probe
-        /// outside the app when one log line would have named it.
+        /// nothing about why. The cause of that outage is still a guess
+        /// because of it; one logged line would have settled it.
         case failed(reason: String)
     }
 

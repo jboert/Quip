@@ -302,11 +302,12 @@ final class WindowManagerSessionIdTests: XCTestCase {
 
     // MARK: - A failed fetch says why
 
-    /// 2026-12-08: after a reboot the fetch failed 29,280 times in a row (16
-    /// hours, every phone send dropped) and each logged line read only
+    /// 2026-12-07/08: the fetch failed 18,346 and then 29,280 times in a row
+    /// (26 hours, every phone send dropped) and each logged line read only
     /// `SESSION_FETCH failed streak=N`. The AppleScript error was thrown away
-    /// one call above the log, so nothing on disk could tell a stuck by-name
-    /// lookup from a revoked Automation grant.
+    /// one call above the log, so the cause is still not known: nothing on
+    /// disk tells a revoked Automation grant from a script that would not
+    /// compile.
     func testFailedFetchLineCarriesTheReason() {
         XCTAssertEqual(
             WindowManager.sessionFetchFailureLine(

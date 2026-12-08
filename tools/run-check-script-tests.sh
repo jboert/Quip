@@ -47,15 +47,19 @@ for spec in QuipiOS/project.yml QuipMac/project.yml; do
         "$spec must not list its generated Info.plist as a source"
 done
 
-# AppleScript remembers, for the life of the process, that an application NAME
-# did not resolve. Quip starts at login, sometimes before LaunchServices can
-# resolve "iTerm2"; every later `tell application "iTerm2"` then failed to
-# compile (-2741) until Quip was restarted, and no phone send reached iTerm2
-# (16 hours on 2026-12-08). A bundle id is looked up again on every compile, so
-# every script addresses iTerm2 as `application id "com.googlecode.iterm2"`.
+# In a probe, AppleScript kept failing to compile a `tell` by application NAME
+# (-2741) for the rest of the process once the name had failed to resolve;
+# `application id` compiled as soon as the app was known. Whether that caused
+# the iTerm2 outage of 2026-12-07/08 is not proven (073d1ec), but by id is the
+# form that cannot get stuck that way, so every script addresses iTerm2 as
+# `application id "com.googlecode.iterm2"`.
+#
+# What this grep cannot see: a name built at run time. A script that
+# interpolates `TerminalApp.rawValue` into `tell application "\(…)"` (the Mac
+# sidebar's New terminal does) is still by name.
 # PasteTextScriptTests names the by-name form on purpose, to assert it is gone.
 checks=$((checks + 1))
-by_name="$(grep -rnE 'application \\?"iTerm2?\\?"' QuipMac --include='*.swift' \
+by_name="$(grep -rniE 'app(lication)? +\\?"iTerm' QuipMac Shared --include='*.swift' \
     --exclude=PasteTextScriptTests.swift || true)"
 if [ -n "$by_name" ]; then
     echo "FAIL: AppleScript must address iTerm2 by bundle id, not by name:"
@@ -159,6 +163,13 @@ if ! grep -A1 '^    bash tools/run-watchdog-tests.sh$' tools/check.sh | grep -q 
 fi
 expect_present "touched '\^QuipMac/Resources/quip-watchdog.*run_harness=true" tools/check.sh \
     "a change to QuipMac/Resources/quip-watchdog.sh must trigger the harness"
+
+# The assertions above read QuipMac/ sources and both project.yml files. Until
+# 2026-12-08 the harness ran only for Shared/ and tools/ changes, so the change
+# each one guards against would not have run it: the Q-92 assertion sat failing
+# from b473ade to 53be01d and no commit saw it.
+expect_present "touched '\^\(Shared/\|tools/\|QuipMac/\|QuipiOS/\)' +&& run_harness=true" tools/check.sh \
+    "a QuipMac/ or QuipiOS/ change must trigger the harness (its guards read those trees)"
 
 if [ "$failures" -ne 0 ]; then
     echo "$checks check-script assertions, $failures failures"

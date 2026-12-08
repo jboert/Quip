@@ -78,7 +78,9 @@ if [ "$apple" = "true" ]; then
     else
         touched '^(QuipMac/|Shared/)' && run_mac=true
         touched '^(QuipiOS/|Shared/)' && run_ios=true
-        touched '^(Shared/|tools/)'   && run_harness=true
+        # QuipMac/ and QuipiOS/ too: the check-script guards read their
+        # sources and project.yml files (tools/run-check-script-tests.sh).
+        touched '^(Shared/|tools/|QuipMac/|QuipiOS/)' && run_harness=true
         # Q-90 — the watchdog ships in the Mac bundle but is tested by the harness.
         touched '^QuipMac/Resources/quip-watchdog\.sh$' && run_harness=true
         # A .github/ change is CI itself, which the scope script answers with
@@ -125,7 +127,7 @@ if [ "$run_harness" = "true" ]; then
     [ "$?" -eq 0 ] || failures=$((failures + 1))
     echo ""
 else
-    note_skip "swiftc harness" "no Shared/ or tools/ change"
+    note_skip "swiftc harness" "no Shared/, QuipMac/, QuipiOS/ or tools/ change"
 fi
 
 # xcodegen writes the gitignored pbxproj on every run; each Xcode gate below
@@ -273,7 +275,17 @@ PY
 if [ "$run_ios" = "true" ]; then
     echo "── QuipiOS suite"
     ran=$((ran + 1))
-    if ios_generate; then
+    # A simulator dies with its runtime (D8C5154B did, 2026-12-08), and
+    # xcodebuild then says only "Unable to find a device matching the provided
+    # destination specifier". Say which simulator and what to do. No pipe into
+    # grep -q: see ios_generate.
+    available_sims="$(xcrun simctl list devices available 2>/dev/null || true)"
+    if [[ "$available_sims" != *"$IOS_SIM_UDID"* ]]; then
+        echo "error: simulator $IOS_SIM_UDID is not available (deleted, or its runtime was removed)."
+        echo "       Create one (xcrun simctl create) and pass QUIP_QA_SIM_UDID=<udid>,"
+        echo "       or update MAC_SIM_UDID_DEFAULT in tools/check.sh."
+        failures=$((failures + 1))
+    elif ios_generate; then
         # The generated project records Signing.xcconfig relative to QuipiOS/.
         # Keep Xcode's working directory anchored there as well. Capture first
         # and filter second: this makes the invoked command identical to the
