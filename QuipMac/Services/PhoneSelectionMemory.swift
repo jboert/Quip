@@ -15,24 +15,45 @@ import Foundation
 /// The window id alone is not enough to restore on: ids are
 /// `<bundle id>.<CGWindowID>` and CGWindowIDs start over after a logout or a
 /// reboot, so a remembered id could name a different window. The owning
-/// process id is stored with it and both must match.
+/// process id is stored with it and both must match. Process ids start over
+/// at a reboot too, so the boot time is stored as well: nothing remembered
+/// before the last boot is ever restored.
 final class PhoneSelectionMemory {
     static let idKey = "phoneSelection.windowId"
     static let pidKey = "phoneSelection.pid"
+    static let bootKey = "phoneSelection.bootTime"
+
+    /// Seconds since 1970 at which this Mac booted; 0 if the kernel will not say.
+    static func systemBootTime() -> Int {
+        var bootTime = timeval()
+        var size = MemoryLayout<timeval>.size
+        var mib: [Int32] = [CTL_KERN, KERN_BOOTTIME]
+        guard sysctl(&mib, 2, &bootTime, &size, nil, 0) == 0 else { return 0 }
+        return bootTime.tv_sec
+    }
 
     private let defaults: UserDefaults
+    private let bootTime: Int
     /// What was remembered when this process started. Offered once.
     private var candidate: (id: String, pid: Int32)?
+    /// Set when the remembered selection was looked for and not taken, for the
+    /// caller to log once: without it a dropped selection leaves no trace.
+    private(set) var droppedCandidate: String?
     /// False until the first pass that could tell whether the candidate's
     /// window still exists.
     private var resolved = false
     private var stored: String?
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, bootTime: Int = PhoneSelectionMemory.systemBootTime()) {
         self.defaults = defaults
+        self.bootTime = bootTime
         if let id = defaults.string(forKey: Self.idKey), !id.isEmpty {
-            candidate = (id, Int32(truncatingIfNeeded: defaults.integer(forKey: Self.pidKey)))
             stored = id
+            if defaults.integer(forKey: Self.bootKey) == bootTime {
+                candidate = (id, Int32(truncatingIfNeeded: defaults.integer(forKey: Self.pidKey)))
+            } else {
+                droppedCandidate = "\(id) (remembered before the last boot)"
+            }
         }
     }
 
@@ -49,8 +70,12 @@ final class PhoneSelectionMemory {
                 return nil                 // windows not listed yet: decide later, forget nothing
             } else {
                 resolved = true
-                if let candidate, windows[candidate.id] == candidate.pid {
-                    selection = candidate.id
+                if let candidate {
+                    if windows[candidate.id] == candidate.pid {
+                        selection = candidate.id
+                    } else {
+                        droppedCandidate = "\(candidate.id) (no such window of that process)"
+                    }
                 }
             }
         }
@@ -59,9 +84,11 @@ final class PhoneSelectionMemory {
             if let selection, let pid = windows[selection] {
                 defaults.set(selection, forKey: Self.idKey)
                 defaults.set(Int(pid), forKey: Self.pidKey)
+                defaults.set(bootTime, forKey: Self.bootKey)
             } else {
                 defaults.removeObject(forKey: Self.idKey)
                 defaults.removeObject(forKey: Self.pidKey)
+                defaults.removeObject(forKey: Self.bootKey)
                 stored = nil
             }
         }

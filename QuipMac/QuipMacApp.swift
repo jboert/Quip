@@ -240,6 +240,7 @@ private static let recentScrapeTTL: TimeInterval = 0.75
     /// Carries the phone's selection across restarts of this app, so pushes
     /// for the selected window do not stop until the phone is opened again.
     @State private var phoneSelectionMemory = PhoneSelectionMemory()
+    @State private var loggedDroppedSelection = false
     /// Windows that must see a "busy" state (Claude processing) before the next
     /// waiting_for_input can fire TTS. Set when STT is received, cleared when
     /// we see Claude actually start processing. Prevents stale-response readback.
@@ -4204,6 +4205,10 @@ private static let recentScrapeTTL: TimeInterval = 0.75
         if remembered != clientSelectedWindowId {
             appendPushDiagnostic("clientSelectedWindowId restored after restart — \(remembered ?? "nil")")
             clientSelectedWindowId = remembered
+        }
+        if let dropped = phoneSelectionMemory.droppedCandidate, !loggedDroppedSelection {
+            loggedDroppedSelection = true
+            appendPushDiagnostic("clientSelectedWindowId not restored after restart — \(dropped)")
         }
         // Also ensure the phone-selected window is tracked, even if not
         // user-enabled — otherwise the detector never polls it and

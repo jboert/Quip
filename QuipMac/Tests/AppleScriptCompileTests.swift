@@ -65,14 +65,13 @@ final class AppleScriptCompileTests: XCTestCase {
 
     // MARK: - Negative control
 
-    /// Proves the check can fail: a `tell` with no `end tell`, addressed to
-    /// Finder (always installed, so no picker).
+    /// Proves the check can fail. No application is named, so nothing can be
+    /// looked up, asked for or launched by this one.
     func test_brokenSource_failsToCompile() throws {
-        try XCTSkipUnless(installed("com.apple.finder"), "Finder not resolvable")
         let error = compileError("""
-        tell application id "com.apple.finder"
-            activate
+        repeat with n in {1, 2, 3}
+            set total to
         """)
-        XCTAssertNotNil(error, "a tell block with no `end tell` must not compile")
+        XCTAssertNotNil(error, "an unfinished statement in an unclosed block must not compile")
     }
 }
