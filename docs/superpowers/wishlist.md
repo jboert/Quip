@@ -19,11 +19,13 @@ Handoff `docs/superpowers/handoffs/2026-12-08-session-handoff.md`. Board: Q-93 t
   - Keychain: read about once a minute per item instead of every second (`e231a02`, `ee4864f`). Fixed.
   - Polls: nothing is sent to iTerm2 or Terminal.app unless it is running and has finished launching (`59c689f`, `d92d16c`). Fixed in code, not tested by quitting iTerm2.
   - Sidebar New terminal by bundle id; unreadable iTerm2 windows log their AppleScript error number (`74c0d17`).
-  - Push, cause found: the Mac sent under its configured bundle id, the phone's token belongs to another. The phone now sends its bundle id and the Mac uses it per device (`26a8680`). Delivery to the phone not yet seen.
-- **Installed:** Mac `26a8680` (launchd, 2026-12-08 14:41 MST) and primary iPhone `26a8680` (1.6.0 (1), Debug). Stale builds: `mdfind` finds only `/Applications/Quip.app`.
+  - Push, cause found: the Mac sent under its configured bundle id, the phone's token belongs to another. The phone now sends its bundle id and the Mac uses it per device (`26a8680`). APNs accepted a push to the phone's current token at 22:08:00Z, the first in the logs.
+  - Push, second cause: after any restart of the Mac app the phone's selected window was forgotten and every push skipped until a window was tapped again. The Mac remembers it now (`c55c77c`, `a74f717`, board Q-99).
+  - Tests for three places a fix could be reverted unseen: the `apns-topic` header on the real request, the cache readers' call order, and that the iTerm2 and sidebar AppleScript sources compile (`7179a63`, `74a3e01`, `65f50bc`, by Tess Case; each seen red with the fix reverted).
+- **Installed:** Mac `a74f717` (launchd, 2026-12-08 15:07 MST) and primary iPhone `26a8680` (1.6.0 (1), Debug; no iOS change since). Stale builds: `mdfind` finds only `/Applications/Quip.app`.
 - **Not proven:** why the phone lost iTerm2 for 26 hours on 12-07/08 (Q-93). `7356fdf`'s commit message states a cause as fact; `073d1ec` corrects it.
 - **Still not fixed:** Q-96 (Mac Whisper answers 4 dictations in 175; `whisper.log` will say why). Q-93's cause is still unproven.
-- **Review follow-ups not done:** a device kept after a topic mismatch never expires; the cache's generation guard is tested at the store, not at the three readers' call order; no test compiles the iTerm2 scripts (checked once by hand with `osacompile`); `isFinishedLaunching` during iTerm2's window restore at login is unmeasured; the 5 s permission probe still runs with no phone connected.
+- **Review follow-ups not done:** a device kept after a topic mismatch never expires, and old device rows with no bundle id are rejected and kept (19 devices registered, most stale; Settings has no per-device remove); an older install's token still accepts pushes, so an event can notify twice if that app is still on the phone; `isFinishedLaunching` during iTerm2's window restore at login is unmeasured; the 5 s permission probe still runs with no phone connected; the selection memory lags a tap by up to 2 s; on CI the two iTerm2 compile tests skip (no iTerm2 there).
 - **Smaller, from the log sweep:**
   - `focusWindow: 2 AX windows match on position, size and title — refusing to guess` 8 times in 7 days: a tap on the phone does not bring the window forward when two iTerm2 windows are stacked exactly.
   - `kokoro.log` is a catch-all: `WebSocketServer.swift` writes every received message to it on the main thread, one open/seek/write/close per line (24,785 `audio_chunk` lines since 11-29).
@@ -33,7 +35,7 @@ Handoff `docs/superpowers/handoffs/2026-12-08-session-handoff.md`. Board: Q-93 t
 - **Acceptance flow (owner):**
   1. Force-quit Quip on the phone, reopen it, send a line to an iTerm2 window, open its pane. Then `tail -5 ~/Library/Logs/Quip/injection.log`: no new `DROPPED` or `SESSION_FETCH failed`.
   1a. Dictate once with the Mac path. `tail -3 ~/Library/Logs/Quip/whisper.log` shows a `transcribe` line (or `dropped`, or nothing: each means something different, see `CLAUDE.md`).
-  1b. Let a prompt wait with the phone locked. `grep -E "push sent|removed device|push rejected" ~/Library/Logs/Quip/push.log | tail -5` shows which token got it and, for a rejected one, the reason.
+  1b. Let a prompt wait in the phone's selected window with the phone locked. A banner arrives; `grep -E "push sent|removed device|push rejected" ~/Library/Logs/Quip/push.log | tail -5` shows `push sent to 4294A09D…`. Two banners for one event means the older Quip install is still on the phone: delete it.
   1c. Phone Settings, Mac Permissions row: push still shows as configured.
   2. After the next reboot or iTerm2 update, without restarting Quip, send again. If it fails, `grep SESSION_FETCH ~/Library/Logs/Quip/injection.log | tail -3` now gives the reason.
   3. `ps -o rss= -p $(pgrep -f /Applications/Quip.app/Contents/MacOS/Quip)` after a day of use: hundreds of MB, not GB.

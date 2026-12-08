@@ -235,3 +235,37 @@ checks, QuipMac 1439 tests, QuipiOS 1578 tests, all pass. Not run: QuipWindows
   so the phone is on the new build and the Mac has its topic.
 - Not seen yet: a `push sent to 4294A09D…`, a banner on the phone, a
   dictation line in `whisper.log`.
+
+## Addendum 4, same day ("please do more testing")
+
+**Supersedes the install state in Addendum 3.**
+
+- Testing the push fix found a second cause (board Q-99): after any restart
+  of the Mac app the phone's selected window was nil, so every device was
+  skipped `selection_mismatch … selected=nil` until a window was tapped on the
+  phone. Fixed on the Mac (`c55c77c`, `a74f717`): the selection is stored with
+  its owning pid and the boot time and taken back once at launch.
+- Tess Case (acceptance tests) closed three gaps the reviewer had found
+  (`7179a63`, `74a3e01`, `65f50bc`); each test was seen red with its fix
+  reverted.
+- Skepti Cal on `ea63146..65f50bc`: **SHIP WITH FOLLOW-UPS**, no must-fix.
+  Taken before install: the boot-time guard and the logged drop. Left: see the
+  board's Q-99 row.
+- Gate: `tools/check.sh --all` at `65f50bc`: harness 24 + 49, QuipMac 1467,
+  QuipiOS 1580, QuipWindows cargo 638, all pass. With `a74f717`: QuipMac 1470,
+  all pass. Skipped: QuipLinux, QuipAndroid, Win32 UI tests.
+- Installed: Mac `a74f717` under launchd since 2026-12-08 15:07:25 MST.
+  iPhone `26a8680`. Stale builds: none.
+- Seen live on `a74f717`:
+  - `clientSelectedWindowId restored after restart — com.googlecode.iterm2.136`
+    at 22:07:26Z. The stored value for this first run was written by hand
+    (`defaults write com.quip.mac phoneSelection.*`) from the phone's last
+    `select_window` in `push.log` (21:29:14Z), because the build before it had
+    no memory to restore from.
+  - `push sent to 4294A09D… for com.googlecode.iterm2.136 (1 window)` at
+    22:08:00Z: APNs accepted a push to the phone's current token, for the
+    first time in the logs.
+  - Keychain log traffic from Quip about 130 lines a minute (was about 1,650).
+    Terminal.app never launched. No `SESSION_FETCH` or `DROPPED` line.
+- Not seen: the banner on the phone itself (only the owner can), a dictation
+  line in `whisper.log`, iTerm2 staying quit after a quit.
