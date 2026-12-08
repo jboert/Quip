@@ -39,6 +39,26 @@ final class APNsRejectionTests: XCTestCase {
         XCTAssertFalse(APNsError.badRequest("x").removesDevice)
     }
 
+    /// `handleSendFailure` switches on this and nothing else, so this pins what
+    /// a failed send does to the registration: status + reason, through the
+    /// mapping, to remove / keep / log.
+    func test_sendFailureAction_fromStatusAndReason() {
+        typealias Action = PushNotificationService.SendFailureAction
+        func action(_ status: Int, _ reason: String) -> Action {
+            PushNotificationService.sendFailureAction(
+                for: APNsClient.mapFailure(status: status, reason: reason, topic: "the.topic"))
+        }
+        XCTAssertEqual(action(410, "Unregistered"), .removeDevice(reason: "Unregistered", status: 410))
+        XCTAssertEqual(action(400, "BadDeviceToken"), .removeDevice(reason: "BadDeviceToken", status: 400))
+        XCTAssertEqual(action(400, "DeviceTokenNotForTopic"), .keepDeviceTopicMismatch(topic: "the.topic"))
+        XCTAssertEqual(action(400, "PayloadTooLarge"), .logOnly)
+        XCTAssertEqual(action(403, "InvalidProviderToken"), .logOnly)
+        XCTAssertEqual(action(429, ""), .logOnly)
+        XCTAssertEqual(action(500, ""), .logOnly)
+        struct NotAPNs: Error {}
+        XCTAssertEqual(PushNotificationService.sendFailureAction(for: NotAPNs()), .logOnly)
+    }
+
     func test_removalLine_keepsOldPrefixAndAppendsFields() {
         let line = PushNotificationService.removedDeviceLine(prefix: "4294A09D", reason: "BadDeviceToken", status: 400)
         XCTAssertEqual(line, "removed device (prefix=4294A09D) reason=BadDeviceToken status=400")

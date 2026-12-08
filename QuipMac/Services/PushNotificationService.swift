@@ -400,15 +400,35 @@ final class PushNotificationService {
     /// used (throttled); anything else is logged as before.
     func handleSendFailure(_ error: Error, token: String, logPrefix: String, suffix: String = "") {
         let prefix = String(token.uppercased().prefix(8))
-        switch error as? APNsError {
-        case .unregistered(let status, let reason)?:
+        switch Self.sendFailureAction(for: error) {
+        case .removeDevice(let reason, let status):
             removeDevice(token: token, reason: reason, status: status)
-        case .deviceTokenNotForTopic(let topic)?:
+        case .keepDeviceTopicMismatch(let topic):
             if let count = topicRejectionThrottle.note(prefix: prefix, reason: "DeviceTokenNotForTopic", at: Date()) {
                 quipPushLog(Self.topicRejectedLine(prefix: prefix, topic: topic, count: count))
             }
-        default:
+        case .logOnly:
             quipPushLog("\(logPrefix) failed for \(prefix)…\(suffix): \(error)")
+        }
+    }
+
+    /// What a failed send does to the device's registration.
+    enum SendFailureAction: Equatable {
+        case removeDevice(reason: String, status: Int)
+        case keepDeviceTopicMismatch(topic: String)
+        case logOnly
+    }
+
+    /// Pure, and the only place the remove-or-keep decision is made for a
+    /// send, so a test of this is a test of what `handleSendFailure` does.
+    nonisolated static func sendFailureAction(for error: Error) -> SendFailureAction {
+        switch error as? APNsError {
+        case .unregistered(let status, let reason)?:
+            return .removeDevice(reason: reason, status: status)
+        case .deviceTokenNotForTopic(let topic)?:
+            return .keepDeviceTopicMismatch(topic: topic)
+        default:
+            return .logOnly
         }
     }
 
