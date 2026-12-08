@@ -144,6 +144,25 @@ final class APNsKeychainCacheTests: XCTestCase {
         XCTAssertEqual(APNsKeyStore.backingReadCount, 3)
     }
 
+    /// The probe reads on a background thread; Settings writes on main. A read
+    /// that started before a write must not store its answer after it, or the
+    /// old value comes back for a minute.
+    func test_aReadThatStartedBeforeAWriteDoesNotStoreItsStaleAnswer() {
+        let before = APNsKeychainCache.currentGeneration()
+        APNsMetadataStore.teamId = "NEWTEAM"            // a write lands mid-read
+        APNsKeychainCache.storeMetadata("teamId", nil, readAt: before)
+        APNsKeychainCache.storeHasKey(false, readAt: before)
+        APNsKeychainCache.storeKeyIdLabel(nil, readAt: before)
+
+        XCTAssertNil(APNsKeychainCache.hasKeyValue(), "stale answer must not be stored")
+        XCTAssertNil(APNsKeychainCache.keyIdLabel(), "stale answer must not be stored")
+        XCTAssertEqual(APNsMetadataStore.teamId, "NEWTEAM")
+
+        let now = APNsKeychainCache.currentGeneration()
+        APNsKeychainCache.storeHasKey(true, readAt: now)
+        XCTAssertEqual(APNsKeychainCache.hasKeyValue(), true, "a current answer is stored")
+    }
+
     func test_wipeForTestsInvalidatesCaches() {
         APNsMetadataStore.bundleId = "com.example.x"
         APNsKeyStore.set(Data("pem".utf8))

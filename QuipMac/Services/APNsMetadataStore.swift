@@ -1,27 +1,6 @@
 import Foundation
 import Security
 
-/// Wraps Keychain reads/writes for the APNs metadata triple
-/// (keyId / teamId / bundleId). These aren't password-equivalent the way
-/// the .p8 itself is — keyId is a 10-char public-ish identifier, teamId
-/// is the developer-team ID printed on every signed binary, bundleId is
-/// just an app identifier. But they're useful enough to an attacker
-/// (combined with the .p8 from a separate compromise they form the
-/// complete APNs send credential), so we keep them in the same trust
-/// envelope as the .p8 instead of UserDefaults. (GH #22.)
-///
-/// Migration: first call to `keyId` / `teamId` / `bundleId` reads
-/// Keychain. If empty AND the legacy `apnsKeyId` / `apnsTeamId` /
-/// `apnsBundleId` UserDefaults keys hold values, those values get
-/// migrated to Keychain in one shot, the UserDefaults entries are
-/// removed, and a one-line log marks the migration. Idempotent — second
-/// run finds the Keychain populated and skips.
-///
-/// Service key: `com.quip.mac.apns-metadata`
-/// Account keys: `keyId`, `teamId`, `bundleId`
-///
-/// Under XCTest every read, write and delete goes to an in-memory backing and
-/// the migration uses a throwaway UserDefaults suite (see "Test backing").
 /// Q-97: the 5 s permission probe re-read the APNs Keychain items every tick,
 /// forever (5 reads per 5 s, measured). One lock-guarded, time-limited cache
 /// serves both APNs stores, because `keyId` resolves from the .p8 item's label
@@ -45,6 +24,14 @@ enum APNsKeychainCache {
     nonisolated(unsafe) private static var metadata: [String: Entry<String?>] = [:]
     nonisolated(unsafe) private static var label: Entry<String?>?
     nonisolated(unsafe) private static var hasKey: Entry<Bool>?
+    /// Bumped by every invalidation. A reader notes it before it asks the
+    /// Keychain and hands it back when it stores: if a write landed in
+    /// between, the answer it read may predate that write, and storing it
+    /// would bring the old value back for a full `ttl`. (The probe reads on a
+    /// background thread every 5 s; Settings writes on the main thread.)
+    nonisolated(unsafe) private static var generation = 0
+
+    static func currentGeneration() -> Int { lock.withLock { generation } }
 
     private static func fresh<T>(_ e: Entry<T>?) -> T? {
         guard let e, now().timeIntervalSince(e.at) < ttl else { return nil }
@@ -55,24 +42,45 @@ enum APNsKeychainCache {
     static func metadata(_ account: String) -> String?? {
         lock.withLock { fresh(metadata[account]) }
     }
-    static func storeMetadata(_ account: String, _ value: String?) {
-        lock.withLock { metadata[account] = Entry(value: value, at: now()) }
+    static func storeMetadata(_ account: String, _ value: String?, readAt gen: Int) {
+        lock.withLock { if gen == generation { metadata[account] = Entry(value: value, at: now()) } }
     }
     static func keyIdLabel() -> String?? { lock.withLock { fresh(label) } }
-    static func storeKeyIdLabel(_ value: String?) {
-        lock.withLock { label = Entry(value: value, at: now()) }
+    static func storeKeyIdLabel(_ value: String?, readAt gen: Int) {
+        lock.withLock { if gen == generation { label = Entry(value: value, at: now()) } }
     }
     static func hasKeyValue() -> Bool? { lock.withLock { fresh(hasKey) } }
-    static func storeHasKey(_ value: Bool) {
-        lock.withLock { hasKey = Entry(value: value, at: now()) }
+    static func storeHasKey(_ value: Bool, readAt gen: Int) {
+        lock.withLock { if gen == generation { hasKey = Entry(value: value, at: now()) } }
     }
 
     /// Every write path in either store calls this.
     static func invalidateAll() {
-        lock.withLock { metadata.removeAll(); label = nil; hasKey = nil }
+        lock.withLock { metadata.removeAll(); label = nil; hasKey = nil; generation += 1 }
     }
 }
 
+/// Wraps Keychain reads/writes for the APNs metadata triple
+/// (keyId / teamId / bundleId). These aren't password-equivalent the way
+/// the .p8 itself is — keyId is a 10-char public-ish identifier, teamId
+/// is the developer-team ID printed on every signed binary, bundleId is
+/// just an app identifier. But they're useful enough to an attacker
+/// (combined with the .p8 from a separate compromise they form the
+/// complete APNs send credential), so we keep them in the same trust
+/// envelope as the .p8 instead of UserDefaults. (GH #22.)
+///
+/// Migration: first call to `keyId` / `teamId` / `bundleId` reads
+/// Keychain. If empty AND the legacy `apnsKeyId` / `apnsTeamId` /
+/// `apnsBundleId` UserDefaults keys hold values, those values get
+/// migrated to Keychain in one shot, the UserDefaults entries are
+/// removed, and a one-line log marks the migration. Idempotent — second
+/// run finds the Keychain populated and skips.
+///
+/// Service key: `com.quip.mac.apns-metadata`
+/// Account keys: `keyId`, `teamId`, `bundleId`
+///
+/// Under XCTest every read, write and delete goes to an in-memory backing and
+/// the migration uses a throwaway UserDefaults suite (see "Test backing").
 enum APNsMetadataStore {
     private static let service = "com.quip.mac.apns-metadata"
 
@@ -244,8 +252,9 @@ enum APNsMetadataStore {
 
     private static func read(account: String) -> String? {
         if let hit = APNsKeychainCache.metadata(account) { return hit }
+        let gen = APNsKeychainCache.currentGeneration()
         let (value, definite) = readBacking(account: account)
-        if definite { APNsKeychainCache.storeMetadata(account, value) }
+        if definite { APNsKeychainCache.storeMetadata(account, value, readAt: gen) }
         return value
     }
 

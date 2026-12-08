@@ -113,9 +113,10 @@ enum APNsKeyStore {
     /// the TTL.
     static var hasKey: Bool {
         if let hit = APNsKeychainCache.hasKeyValue() { return hit }
+        let gen = APNsKeychainCache.currentGeneration()
         let (data, definite) = fetch()
         let value = data != nil
-        if definite { APNsKeychainCache.storeHasKey(value) }
+        if definite { APNsKeychainCache.storeHasKey(value, readAt: gen) }
         return value
     }
 
@@ -131,8 +132,9 @@ enum APNsKeyStore {
     /// when there is no key or it was imported before the kid rode along.
     static func keyIdLabel() -> String? {
         if let hit = APNsKeychainCache.keyIdLabel() { return hit }
+        let gen = APNsKeychainCache.currentGeneration()
         let (value, definite) = keyIdLabelBacking()
-        if definite { APNsKeychainCache.storeKeyIdLabel(value) }
+        if definite { APNsKeychainCache.storeKeyIdLabel(value, readAt: gen) }
         return value
     }
 
