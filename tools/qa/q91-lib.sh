@@ -21,7 +21,7 @@
 #   finish                print the result and exit with the failure count
 #
 # Safety (tools/fake-windows/README.md): the fake binds 127.0.0.1 only and
-# refuses port 8765. Use a simulator of your own, never D8C5154B while another
+# refuses port 8765. Use a simulator of your own, never 338581B4 while another
 # session gates on it.
 
 set -uo pipefail

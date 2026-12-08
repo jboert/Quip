@@ -20,12 +20,15 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
 
-# This Mac's Quip-only QA simulator ("Quip-only QA (iPhone 17 Pro Max)"). It must
+# This Mac's Quip-only QA simulator ("Quip-only QA (iPhone 17 Pro Max, iOS
+# 27.0)"). Its predecessor D8C5154B went "unavailable" when the iOS 26.4 runtime
+# it was made on was removed (2026-12-08), and the iOS gate then died at
+# "Unable to find a device matching the provided destination". It must
 # hold nothing but Quip and never be paired with the Mac: the suite launches the
 # app as its test host, and a paired host once authenticated against the live
 # Mac and overwrote the owner's phone settings (2026-10-07). The old "Quip QA"
 # simulator is shared with another project's UI tests.
-MAC_SIM_UDID_DEFAULT="D8C5154B-7030-40BA-8443-F4F9EB27C725"
+MAC_SIM_UDID_DEFAULT="338581B4-99A7-462A-A2C5-3CAF6079C0B8"
 IOS_SIM_UDID="${QUIP_QA_SIM_UDID:-$MAC_SIM_UDID_DEFAULT}"
 
 mode="auto"

@@ -109,7 +109,7 @@ another's simulator state mid-QA (2026-10-12).
   `QuipiOS/Signing.local.xcconfig` into it), then rebase onto `eb-branch` and
   fast-forward when the main checkout is clean. Never stash, reset or commit
   another session's changes.
-- **Own simulator.** `D8C5154B` (Quip-only QA) is the default gate host. Create
+- **Own simulator.** `338581B4` (Quip-only QA, iOS 27.0) is the default gate host. Create
   your own with `xcrun simctl create` and pass `QUIP_QA_SIM_UDID=<udid>` to
   `tools/check.sh` and to `git commit` (the pre-commit hook reads it). Delete it
   when done.
