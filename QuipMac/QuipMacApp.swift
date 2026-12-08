@@ -2518,7 +2518,21 @@ private static let recentScrapeTTL: TimeInterval = 0.75
             // without emitting a line: chunks decoding again mid-session is not
             // news, and an ".info recovered" here would be pure noise.
             _ = Self.audioChunkGate.evaluate(msg.sessionId.uuidString, cause: nil)
-            whisperService?.ingest(msg)
+            if let whisperService {
+                whisperService.ingest(msg)
+            } else if msg.seq == 0 {
+                // No service: WhisperKit is still loading or its setup failed.
+                // The audio is dropped here, and until 2026-12-08 silently.
+                let state: String
+                switch whisperStatusStore.state {
+                case .preparing: state = "preparing"
+                case .downloading: state = "downloading"
+                case .ready: state = "ready"
+                case .failed: state = "failed"
+                }
+                appendWhisperDiagnostic(
+                    WhisperDictationService.noServiceLogLine(sessionId: msg.sessionId, state: state))
+            }
 
         default:
             break

@@ -57,6 +57,9 @@ final class WhisperDictationService: @unchecked Sendable {
     struct SessionBuffer {
         var samples: [Float] = []
         var lastTouched: Date = Date()
+        /// When this session's first chunk arrived, and how many have.
+        var firstChunkAt: Date = Date()
+        var chunks = 0
     }
 
     private let transcriber: WhisperTranscriber
@@ -91,15 +94,23 @@ final class WhisperDictationService: @unchecked Sendable {
     /// against `chars`, and `error`.
     ///
     /// Lengths only. What was said is in `audit.log` and nowhere else.
+    ///
+    /// `ms` is the decode alone. `total_ms` runs from the session's first
+    /// chunk to this line, which is the clock the phone's 8 s wait is on: a
+    /// slow upload shows as a large `total_ms` beside a small `ms`.
     static func transcriptionLogLine(sessionId: UUID,
                                      sampleCount: Int,
+                                     chunkCount: Int,
+                                     sinceFirstChunk: TimeInterval,
                                      elapsed: TimeInterval,
                                      rawLength: Int?,
                                      cleanedLength: Int?,
                                      error: String?) -> String {
         let session = String(sessionId.uuidString.prefix(8))
         let audio = String(format: "%.1f", Double(sampleCount) / sampleRate)
-        var line = "transcribe session=\(session) audio_s=\(audio) ms=\(Int((elapsed * 1000).rounded()))"
+        var line = "transcribe session=\(session) chunks=\(chunkCount) audio_s=\(audio)"
+            + " ms=\(Int((elapsed * 1000).rounded()))"
+            + " total_ms=\(Int((sinceFirstChunk * 1000).rounded()))"
         if let rawLength, let cleanedLength {
             line += " raw_chars=\(rawLength) chars=\(cleanedLength)"
         }
@@ -112,6 +123,15 @@ final class WhisperDictationService: @unchecked Sendable {
             line += " error=\"\(safe)\""
         }
         return line
+    }
+
+    /// The line for audio that arrived while there was no service to take it:
+    /// WhisperKit still loading, or its setup failed. Written once per
+    /// dictation (on the first chunk), by the caller that found no service.
+    /// Without it an empty `whisper.log` could mean "no dictations" or "every
+    /// dictation was dropped here".
+    static func noServiceLogLine(sessionId: UUID, state: String) -> String {
+        "dropped session=\(sessionId.uuidString.prefix(8)) reason=no-service state=\(state)"
     }
 
     /// Number of times a chunk was decoded while on the main thread.
@@ -170,6 +190,7 @@ final class WhisperDictationService: @unchecked Sendable {
         var buf = sessions[chunk.sessionId] ?? SessionBuffer()
         buf.samples.append(contentsOf: samples)
         buf.lastTouched = Date()
+        buf.chunks += 1
         sessions[chunk.sessionId] = buf
     }
 
@@ -193,11 +214,12 @@ final class WhisperDictationService: @unchecked Sendable {
     }
 
     private func finalize(sessionId: UUID) async {
-        let samples: [Float] = queue.sync {
-            let s = sessions[sessionId]?.samples ?? []
+        let buffer: SessionBuffer = queue.sync {
+            let b = sessions[sessionId] ?? SessionBuffer()
             sessions.removeValue(forKey: sessionId)
-            return s
+            return b
         }
+        let samples = buffer.samples
         let started = Date()
         do {
             let raw = try await transcriber.transcribe(audioArray: samples)
@@ -207,12 +229,16 @@ final class WhisperDictationService: @unchecked Sendable {
             // ship them through. Strip before sending.
             let cleaned = WhisperOutputCleaner.clean(raw)
             log(Self.transcriptionLogLine(sessionId: sessionId, sampleCount: samples.count,
+                                          chunkCount: buffer.chunks,
+                                          sinceFirstChunk: Date().timeIntervalSince(buffer.firstChunkAt),
                                           elapsed: Date().timeIntervalSince(started),
                                           rawLength: raw.count, cleanedLength: cleaned.count,
                                           error: nil))
             send(TranscriptResultMessage(sessionId: sessionId, text: cleaned, error: nil))
         } catch {
             log(Self.transcriptionLogLine(sessionId: sessionId, sampleCount: samples.count,
+                                          chunkCount: buffer.chunks,
+                                          sinceFirstChunk: Date().timeIntervalSince(buffer.firstChunkAt),
                                           elapsed: Date().timeIntervalSince(started),
                                           rawLength: nil, cleanedLength: nil,
                                           error: error.localizedDescription))
