@@ -156,7 +156,16 @@ enum AppleScriptRunner {
     private static func execute(_ source: String, cached: Bool) -> Output {
         enterExecution()
         defer { exitExecution() }
+        // One pool per script. `executeAndReturnError` autoreleases the result
+        // descriptor and every string copied out of it (a pane read is ~70 KB,
+        // several copies each), and `queue.sync` runs this on the CALLER's
+        // thread. A poll thread that never goes idle never drains its pool: on
+        // 2026-12-08 that was 330 MB a minute, 4.9 GB in a quarter of an hour.
+        // `Output` holds Swift values only, so nothing here outlives the pool.
+        return autoreleasepool { executeInPool(source, cached: cached) }
+    }
 
+    private static func executeInPool(_ source: String, cached: Bool) -> Output {
         let script: NSAppleScript
         if cached, let hit = compiledScripts[source] {
             script = hit
