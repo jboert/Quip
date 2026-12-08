@@ -237,6 +237,9 @@ private static let recentScrapeTTL: TimeInterval = 0.75
     @State private var lastQAFilterLogAt: [ObjectIdentifier: (Date, Int)] = [:]
     /// Last window the phone client selected — only this one gets TTS synthesis
     @State private var clientSelectedWindowId: String? = nil
+    /// Carries the phone's selection across restarts of this app, so pushes
+    /// for the selected window do not stop until the phone is opened again.
+    @State private var phoneSelectionMemory = PhoneSelectionMemory()
     /// Windows that must see a "busy" state (Claude processing) before the next
     /// waiting_for_input can fire TTS. Set when STT is received, cleared when
     /// we see Claude actually start processing. Prevents stale-response readback.
@@ -4188,6 +4191,19 @@ private static let recentScrapeTTL: TimeInterval = 0.75
                 let pid = shellPidForWindow(window)
                 terminalStateDetector.trackWindow(window.id, shellPid: pid, tty: window.iterm2Tty)
             }
+        }
+        // The selection is memory-only on the phone's side of the wire: after a
+        // restart of this app it is nil and every push skips
+        // `selection_mismatch`. Take back the one remembered from before the
+        // restart, once, if that window of that process is still here. Not a
+        // `select_window`: nothing is raised or focused on the Mac.
+        let remembered = phoneSelectionMemory.reconcile(
+            current: clientSelectedWindowId,
+            windows: Dictionary(windowManager.windows.map { ($0.id, $0.pid) },
+                                uniquingKeysWith: { first, _ in first }))
+        if remembered != clientSelectedWindowId {
+            appendPushDiagnostic("clientSelectedWindowId restored after restart — \(remembered ?? "nil")")
+            clientSelectedWindowId = remembered
         }
         // Also ensure the phone-selected window is tracked, even if not
         // user-enabled — otherwise the detector never polls it and
