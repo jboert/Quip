@@ -25,27 +25,36 @@ final class WhisperKitTranscriber: WhisperTranscriber, @unchecked Sendable {
     private let kit: WhisperKit
     init(kit: WhisperKit) { self.kit = kit }
     func transcribe(audioArray: [Float]) async throws -> String {
-        // Bias the decode toward Quip vocabulary at generation time. This is
-        // the REMOTE PTT path's only source of biasing — the iOS corrector only
-        // rewrites the final transcript after the fact, and WhisperKit (unlike
-        // the local SFSpeech request) has no contextualStrings hook. Guarded by
-        // the optional tokenizer (nil until the model loads): no tokenizer ⇒
-        // no prompt, otherwise the same decode.
-        //
-        // English is forced on both branches: large-v3 is multilingual, and a
-        // short or noisy clip could otherwise be decoded as another language.
-        let decodeOptions: DecodingOptions
-        if let tokenizer = kit.tokenizer,
-           let prompt = QuipDictationVocabulary.promptTokens(
-               encode: tokenizer.encode(text:),
-               specialTokenBegin: tokenizer.specialTokens.specialTokenBegin) {
-            decodeOptions = DecodingOptions(language: "en", detectLanguage: false, promptTokens: prompt)
-        } else {
-            decodeOptions = DecodingOptions(language: "en", detectLanguage: false)
-        }
         let results: [TranscriptionResult] = try await kit.transcribe(
-            audioArray: audioArray, decodeOptions: decodeOptions)
+            audioArray: audioArray, decodeOptions: Self.decodeOptions())
         return results.map(\.text).joined(separator: " ")
+    }
+
+    /// The options every remote dictation is decoded with.
+    ///
+    /// No `promptTokens`. Until 2026-12-08 the decode was seeded with the Quip
+    /// vocabulary (`QuipDictationVocabulary.promptTokens`), and with WhisperKit
+    /// 0.18.0 and the large-v3 turbo model ANY prompt makes the decoder stop at
+    /// its first step: zero tokens, an empty transcript, in about a second.
+    /// Measured on this Mac with a spoken 6 s sentence: no prompt, 107
+    /// characters in 1.1 s; the 126-token vocabulary, its last 20 tokens, a
+    /// one-sentence prompt, and each of those with the fallback thresholds off
+    /// or timestamps off: 0 characters every time.
+    ///
+    /// It hid for months because the prompt was only built once the tokenizer
+    /// existed, and the tokenizer is loaded by the first transcription. So the
+    /// first dictation after each launch of the app worked and every later one
+    /// came back empty; the phone typed its own captions instead
+    /// (`phone.log`: 2660 `used=captions` to 81 `used=whisper`).
+    ///
+    /// Jargon is still corrected: the phone's corrector rewrites the final
+    /// transcript. If a later WhisperKit decodes with a prompt again, prove it
+    /// with `WhisperLiveDecodeTests` before putting the prompt back.
+    ///
+    /// English is forced: large-v3 is multilingual, and a short or noisy clip
+    /// could otherwise be decoded as another language.
+    static func decodeOptions() -> DecodingOptions {
+        DecodingOptions(language: "en", detectLanguage: false)
     }
 }
 #endif
