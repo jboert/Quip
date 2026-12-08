@@ -1994,6 +1994,35 @@ final class WindowManager {
         return result.stringValue == "ok"
     }
 
+    /// The iTerm2 session-fetch AppleScript source, reachable without sending it
+    /// so a test can compile it (`fetchIterm2SessionIds` sends it). The comments
+    /// explaining it are inside `fetchIterm2SessionIds`.
+    nonisolated static let iterm2SessionFetchScript = """
+        set output to ""
+        tell application id "com.googlecode.iterm2"
+            set output to "COUNT\\t" & (count of windows) & linefeed
+            repeat with w in windows
+                set wid to -1
+                try
+                    set wid to id of w
+                    set {l, t, r, b} to bounds of w
+                    tell current session of w
+                        set uid to unique id
+                        try
+                            set ttyPath to tty
+                        on error
+                            set ttyPath to ""
+                        end try
+                    end tell
+                    set output to output & wid & "\\t" & l & "," & t & "," & r & "," & b & "\\t" & uid & "\\t" & ttyPath & linefeed
+                on error errMsg number errNum
+                    set output to output & "ERROR\\t" & wid & "\\t" & errNum & linefeed
+                end try
+            end repeat
+        end tell
+        return output
+        """
+
     ///
     /// `isRunning` / `run` are injectable for the same reason as in
     /// `fetchSubtitles`. iTerm2 not running is `.notRunning`, which is not
@@ -2027,31 +2056,7 @@ final class WindowManager {
         //
         // The COUNT header separates "iTerm2 has no windows" (clear the stale
         // ids — correct) from "we read nothing from N windows" (keep them).
-        let script = """
-        set output to ""
-        tell application id "com.googlecode.iterm2"
-            set output to "COUNT\\t" & (count of windows) & linefeed
-            repeat with w in windows
-                set wid to -1
-                try
-                    set wid to id of w
-                    set {l, t, r, b} to bounds of w
-                    tell current session of w
-                        set uid to unique id
-                        try
-                            set ttyPath to tty
-                        on error
-                            set ttyPath to ""
-                        end try
-                    end tell
-                    set output to output & wid & "\\t" & l & "," & t & "," & r & "," & b & "\\t" & uid & "\\t" & ttyPath & linefeed
-                on error errMsg number errNum
-                    set output to output & "ERROR\\t" & wid & "\\t" & errNum & linefeed
-                end try
-            end repeat
-        end tell
-        return output
-        """
+        let script = Self.iterm2SessionFetchScript
 
         let asResult = run(script)
         // `.failed` is NOT "no sessions" — see `Iterm2SessionFetch`. Reporting
