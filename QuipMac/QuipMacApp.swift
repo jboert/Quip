@@ -2684,8 +2684,13 @@ private static let recentScrapeTTL: TimeInterval = 0.75
             var lastError: Error?
             for name in WhisperModelLadder.models {
                 do {
-                    loaded = try await WhisperKit(WhisperKitConfig(model: name, downloadBase: modelBase))
-                    appendWhisperDiagnostic("model=\(name) loaded")
+                    // Loads the model here, not at the first dictation: see
+                    // `WhisperKitTranscriber.kitConfig`.
+                    let loadStart = Date()
+                    loaded = try await WhisperKit(
+                        WhisperKitTranscriber.kitConfig(model: name, downloadBase: modelBase))
+                    appendWhisperDiagnostic("model=\(name) loaded "
+                        + "load_ms=\(Int((Date().timeIntervalSince(loadStart) * 1000).rounded()))")
                     break
                 } catch {
                     lastError = error

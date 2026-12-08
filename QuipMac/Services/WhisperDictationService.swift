@@ -33,19 +33,23 @@ final class WhisperKitTranscriber: WhisperTranscriber, @unchecked Sendable {
     /// The options every remote dictation is decoded with.
     ///
     /// No `promptTokens`. Until 2026-12-08 the decode was seeded with the Quip
-    /// vocabulary (`QuipDictationVocabulary.promptTokens`), and with WhisperKit
-    /// 0.18.0 and the large-v3 turbo model ANY prompt makes the decoder stop at
-    /// its first step: zero tokens, an empty transcript, in about a second.
-    /// Measured on this Mac with a spoken 6 s sentence: no prompt, 107
-    /// characters in 1.1 s; the 126-token vocabulary, its last 20 tokens, a
-    /// one-sentence prompt, and each of those with the fallback thresholds off
-    /// or timestamps off: 0 characters every time.
+    /// vocabulary (`QuipDictationVocabulary.promptTokens`), and the Mac's
+    /// transcript came back empty for 2660 of 2741 remote dictations
+    /// (`phone.log`, `used=captions` against `used=whisper`); the phone typed
+    /// its own captions instead.
     ///
-    /// It hid for months because the prompt was only built once the tokenizer
-    /// existed, and the tokenizer is loaded by the first transcription. So the
-    /// first dictation after each launch of the app worked and every later one
-    /// came back empty; the phone typed its own captions instead
-    /// (`phone.log`: 2660 `used=captions` to 81 `used=whisper`).
+    /// What was measured, on this Mac, WhisperKit 0.18.0, large-v3 turbo, a
+    /// 6 s sentence spoken by `say`: no prompt, 107 characters in 1.1 s; the
+    /// 126-token vocabulary, its last 20 tokens, a one-sentence prompt, and
+    /// each of those with the fallback thresholds off or timestamps off:
+    /// 0 characters, one empty segment, every time.
+    ///
+    /// What that does not explain: 81 real dictations did get text with the
+    /// prompt in place, and 73 of them were not the first after a launch (the
+    /// first one ran without the prompt, because the tokenizer was not loaded
+    /// yet). So a prompt empties the transcript for synthetic speech always
+    /// and for real speech nearly always, not always; why some got through is
+    /// not known.
     ///
     /// Jargon is still corrected: the phone's corrector rewrites the final
     /// transcript. If a later WhisperKit decodes with a prompt again, prove it
@@ -55,6 +59,30 @@ final class WhisperKitTranscriber: WhisperTranscriber, @unchecked Sendable {
     /// could otherwise be decoded as another language.
     static func decodeOptions() -> DecodingOptions {
         DecodingOptions(language: "en", detectLanguage: false)
+    }
+
+    /// How the app builds WhisperKit, shared with the live test so the two
+    /// cannot drift.
+    ///
+    /// `load: true` is the point. WhisperKit 0.18.0 loads at init only when a
+    /// `modelFolder` is passed; given a model name and a download base it
+    /// returns with nothing loaded, and the first transcription then loads
+    /// the model and the tokenizer inside the phone's 8 s wait. That load was
+    /// 1.7 s here with CoreML's compiled copy cached and 97 s without. Loaded
+    /// at init, the wait is spent before the Mac says it is ready, while the
+    /// phone is still using its own recognizer.
+    ///
+    /// `downloadBase` also places the tokenizer (WhisperKit falls back to
+    /// `~/Documents/huggingface` without it).
+    static func kitConfig(model: String,
+                          downloadBase: URL,
+                          modelFolder: String? = nil,
+                          download: Bool = true) -> WhisperKitConfig {
+        WhisperKitConfig(model: model,
+                         downloadBase: downloadBase,
+                         modelFolder: modelFolder,
+                         load: true,
+                         download: download)
     }
 }
 #endif
@@ -116,6 +144,7 @@ final class WhisperDictationService: @unchecked Sendable {
                                      elapsed: TimeInterval,
                                      rawLength: Int?,
                                      cleanedLength: Int?,
+                                     dropped: String? = nil,
                                      error: String?) -> String {
         let session = String(sessionId.uuidString.prefix(8))
         let audio = String(format: "%.1f", Double(sampleCount) / sampleRate)
@@ -124,6 +153,10 @@ final class WhisperDictationService: @unchecked Sendable {
             + " ms=\(Int((elapsed * 1000).rounded()))"
         if let rawLength, let cleanedLength {
             line += " raw_chars=\(rawLength) chars=\(cleanedLength)"
+        }
+        // A bare token from a closed set, never the words (`silence-phrase`).
+        if let dropped {
+            line += " dropped=\(dropped)"
         }
         if let error {
             let safe = error
@@ -238,12 +271,18 @@ final class WhisperDictationService: @unchecked Sendable {
             // `(silence)`, `[NO_SPEECH]` for non-speech segments. They get
             // typed verbatim into the user's terminal as garbage if we
             // ship them through. Strip before sending.
-            let cleaned = WhisperOutputCleaner.clean(raw)
+            let stripped = WhisperOutputCleaner.clean(raw)
+            // Whisper answers silence with a short confident sentence
+            // ("Thank you."). Sent as empty, so the phone uses its own
+            // captions: see `WhisperSilenceGuard`.
+            let artifact = WhisperSilenceGuard.isSilenceArtifact(stripped)
+            let cleaned = artifact ? "" : stripped
             log(Self.transcriptionLogLine(sessionId: sessionId, sampleCount: samples.count,
                                           chunkCount: buffer.chunks,
                                           receiving: started.timeIntervalSince(buffer.firstChunkAt),
                                           elapsed: Date().timeIntervalSince(started),
                                           rawLength: raw.count, cleanedLength: cleaned.count,
+                                          dropped: artifact ? "silence-phrase" : nil,
                                           error: nil))
             send(TranscriptResultMessage(sessionId: sessionId, text: cleaned, error: nil))
         } catch {
