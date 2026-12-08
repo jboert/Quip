@@ -35,8 +35,6 @@ targets:
       - Views
       - Assets.xcassets
       - QuipApp.swift
-      - path: Info.plist
-        buildPhase: none
       - path: QuipiOS.entitlements
         buildPhase: none
       - path: QuipLiveActivity/Shared

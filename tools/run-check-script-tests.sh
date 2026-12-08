@@ -39,6 +39,12 @@ for spec in QuipiOS/project.yml QuipMac/project.yml; do
         "$spec must name its source folders, not take \`.\` as a source"
     expect_present '^  createIntermediateGroups: true$' "$spec" \
         "$spec must keep intermediate groups so nested sources stay under their parents"
+    # The app's Info.plist is gitignored: XcodeGen writes it from `info:`, after
+    # it has checked that every source exists. Listed as a source, it passes in
+    # a checkout that has generated before and stops a fresh clone (and CI) at
+    # "missing source directory …/Info.plist".
+    expect_absent '^      - (path: )?Info\.plist$' "$spec" \
+        "$spec must not list its generated Info.plist as a source"
 done
 
 # AppleScript remembers, for the life of the process, that an application NAME
