@@ -1042,7 +1042,8 @@ struct QuipApp: App {
                         if let token = pushRegistration.deviceToken {
                             client.send(RegisterPushDeviceMessage(
                                 deviceToken: token,
-                                environment: pushRegistration.environment
+                                environment: pushRegistration.environment,
+                                bundleId: Bundle.main.bundleIdentifier
                             ))
                             // Also sync prefs so the Mac honors Pause etc. right
                             // away — avoids a window where the Mac pushes with

@@ -48,6 +48,26 @@ final class PushRegisteredDeviceStoreTests: XCTestCase {
                         "the registry persists to the injected suite")
     }
 
+    /// The phone says which app owns its token; the Mac keeps that with the
+    /// device, across a reload, and a later registration without it (an older
+    /// phone build) or with a bad one does not erase it.
+    func test_registerDevice_keepsTheDevicesBundleId() {
+        let svc = PushNotificationService(defaults: defaults)
+        svc.registerDevice(token: "TOPICTOKEN", environment: "development", bundleId: "com.example.fork")
+        XCTAssertEqual(svc.devices.last?.bundleId, "com.example.fork")
+
+        svc.registerDevice(token: "TOPICTOKEN", environment: "development")
+        XCTAssertEqual(svc.devices.last?.bundleId, "com.example.fork", "nil must not erase it")
+        svc.registerDevice(token: "TOPICTOKEN", environment: "development", bundleId: "bad id\r\n")
+        XCTAssertEqual(svc.devices.last?.bundleId, "com.example.fork", "an invalid one must not replace it")
+
+        let reloaded = PushNotificationService(defaults: defaults)
+        XCTAssertEqual(reloaded.devices.last?.bundleId, "com.example.fork")
+
+        svc.registerDevice(token: "OLDPHONE", environment: "development")
+        XCTAssertNil(svc.devices.last?.bundleId, "no bundle id sent: the Mac's configured one is used")
+    }
+
     func test_registerDevice_dedupesByToken() {
         let svc = PushNotificationService(defaults: defaults)
 

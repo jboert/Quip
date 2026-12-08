@@ -172,7 +172,8 @@ actor APNsClient {
         request.httpMethod = "POST"
         request.httpBody = body
         request.setValue("alert", forHTTPHeaderField: "apns-push-type")
-        request.setValue(bundleId, forHTTPHeaderField: "apns-topic")
+        let topic = Self.topic(for: device, configured: bundleId)
+        request.setValue(topic, forHTTPHeaderField: "apns-topic")
         request.setValue("10", forHTTPHeaderField: "apns-priority")
         request.setValue("bearer \(try currentJWT())", forHTTPHeaderField: "authorization")
         // apns-collapse-id: if a prior push for the same key hasn't been
@@ -202,7 +203,17 @@ actor APNsClient {
             throw APNsError.unknown(-1, "non-HTTP response")
         }
         if http.statusCode == 200 { return }
-        throw Self.mapFailure(status: http.statusCode, reason: Self.extractReason(from: data), topic: bundleId)
+        // The topic this request was actually sent under, not the configured one.
+        let sentTopic = request.value(forHTTPHeaderField: "apns-topic") ?? bundleId
+        throw Self.mapFailure(status: http.statusCode, reason: Self.extractReason(from: data), topic: sentTopic)
+    }
+
+    /// The APNs topic for one device: the bundle id that device registered
+    /// with, else the one configured on this Mac. A token is only valid under
+    /// the bundle id of the app that asked for it, and only the phone knows
+    /// which that is.
+    nonisolated static func topic(for device: RegisteredPushDevice, configured: String) -> String {
+        device.bundleId ?? configured
     }
 
     /// Pure: APNs status + `reason` -> the error the caller sees. 403 is

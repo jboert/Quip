@@ -2420,7 +2420,8 @@ private static let recentScrapeTTL: TimeInterval = 0.75
         case "register_push_device":
             if let msg = MessageCoder.decode(RegisterPushDeviceMessage.self, from: data) {
                 appendPushDiagnostic("register_push_device: \(msg.deviceToken.prefix(8)) env=\(msg.environment)")
-                pushNotificationService.registerDevice(token: msg.deviceToken, environment: msg.environment)
+                pushNotificationService.registerDevice(token: msg.deviceToken, environment: msg.environment,
+                                                       bundleId: msg.bundleId)
             }
 
         case "push_preferences":

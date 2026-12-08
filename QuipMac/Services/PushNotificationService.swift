@@ -51,6 +51,21 @@ struct RegisteredPushDevice: Codable, Equatable, Sendable {
     let token: String
     let environment: String
     let registeredAt: Date
+    /// The bundle id the phone registered this token under, already through
+    /// `validBundleId`. nil for a row saved before 2026-12-08 or a phone
+    /// build that does not send it: the Mac's configured bundle id is used.
+    var bundleId: String? = nil
+
+    /// A bundle id from the wire, or nil if it is not one. It becomes an HTTP
+    /// header, so only the characters a bundle id may hold are let through.
+    static func validBundleId(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let allowed = CharacterSet(charactersIn:
+            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-")
+        guard !raw.isEmpty, raw.count <= 155,
+              raw.unicodeScalars.allSatisfy(allowed.contains) else { return nil }
+        return raw
+    }
 }
 
 /// Per-device notification preferences synced from the iOS client via
@@ -362,22 +377,31 @@ final class PushNotificationService {
     /// Add or refresh a device. De-duped by token (same token re-registered
     /// just updates `registeredAt` and `environment` in case the iOS app
     /// rebuilt with a different entitlement).
-    func registerDevice(token: String, environment: String) {
+    func registerDevice(token: String, environment: String, bundleId: String? = nil) {
         let normalized = token.uppercased()
         guard !normalized.isEmpty else { return }
+        let topic = RegisteredPushDevice.validBundleId(bundleId)
         if let existingIndex = devices.firstIndex(where: { $0.token == normalized }) {
+            // A phone build that does not send its bundle id must not erase
+            // one an earlier registration of the same token gave us.
+            let kept = topic ?? devices[existingIndex].bundleId
+            if kept != devices[existingIndex].bundleId {
+                quipPushLog("device topic set (prefix=\(normalized.prefix(8))) topic=\(kept ?? "mac-default")")
+            }
             devices[existingIndex] = RegisteredPushDevice(
                 token: normalized,
                 environment: environment,
-                registeredAt: Date()
+                registeredAt: Date(),
+                bundleId: kept
             )
         } else {
             devices.append(RegisteredPushDevice(
                 token: normalized,
                 environment: environment,
-                registeredAt: Date()
+                registeredAt: Date(),
+                bundleId: topic
             ))
-            quipPushLog("registered new device (prefix=\(normalized.prefix(8)))")
+            quipPushLog("registered new device (prefix=\(normalized.prefix(8))) topic=\(topic ?? "mac-default")")
         }
         persist()
     }

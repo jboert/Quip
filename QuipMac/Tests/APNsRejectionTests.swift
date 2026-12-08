@@ -59,6 +59,38 @@ final class APNsRejectionTests: XCTestCase {
         XCTAssertEqual(PushNotificationService.sendFailureAction(for: NotAPNs()), .logOnly)
     }
 
+    // MARK: - The topic is the device's own bundle id
+
+    /// Seen live 2026-12-08T21:22:38Z on the first build that logged reasons:
+    /// `push rejected … reason=DeviceTokenNotForTopic topic=<the Mac's
+    /// default>` for the phone's current token. A token is valid only under
+    /// the bundle id of the app that asked for it.
+    func test_topic_isTheDevicesOwnBundleIdWhenItSentOne() {
+        let own = RegisteredPushDevice(token: "A", environment: "development", registeredAt: Date(),
+                                       bundleId: "com.example.fork")
+        XCTAssertEqual(APNsClient.topic(for: own, configured: "com.example.default"), "com.example.fork")
+        let legacy = RegisteredPushDevice(token: "B", environment: "development", registeredAt: Date())
+        XCTAssertEqual(APNsClient.topic(for: legacy, configured: "com.example.default"), "com.example.default")
+    }
+
+    /// The value becomes an HTTP header.
+    func test_bundleIdFromTheWire_isValidatedBeforeItIsStored() {
+        XCTAssertEqual(RegisteredPushDevice.validBundleId("com.example.My-App2"), "com.example.My-App2")
+        XCTAssertNil(RegisteredPushDevice.validBundleId(nil))
+        XCTAssertNil(RegisteredPushDevice.validBundleId(""))
+        XCTAssertNil(RegisteredPushDevice.validBundleId("com.example.app\r\nx-evil: 1"))
+        XCTAssertNil(RegisteredPushDevice.validBundleId("com.example app"))
+        XCTAssertNil(RegisteredPushDevice.validBundleId(String(repeating: "a", count: 156)))
+    }
+
+    /// Rows saved before the field existed must still load.
+    func test_deviceRowSavedBeforeTheFieldStillDecodes() throws {
+        let old = Data(#"[{"token":"ABCD","environment":"development","registeredAt":0}]"#.utf8)
+        let rows = try JSONDecoder().decode([RegisteredPushDevice].self, from: old)
+        XCTAssertEqual(rows.first?.token, "ABCD")
+        XCTAssertNil(rows.first?.bundleId)
+    }
+
     func test_removalLine_keepsOldPrefixAndAppendsFields() {
         let line = PushNotificationService.removedDeviceLine(prefix: "4294A09D", reason: "BadDeviceToken", status: 400)
         XCTAssertEqual(line, "removed device (prefix=4294A09D) reason=BadDeviceToken status=400")
