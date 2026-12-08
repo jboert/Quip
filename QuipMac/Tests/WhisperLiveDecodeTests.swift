@@ -63,10 +63,11 @@ final class WhisperLiveDecodeTests: XCTestCase {
         }
 
         // Silence: whatever the model invents for it must not leave the Mac.
-        for seconds in [1.5, 5.0] {
+        for seconds in [1.5, 5.0, 12.0, 28.0, 45.0] {
             let raw = try await transcriber.transcribe(
                 audioArray: [Float](repeating: 0, count: Int(seconds * 16_000)))
             let cleaned = WhisperOutputCleaner.clean(raw)
+            print("QUIP-LIVE silence_s=\(seconds) chars=\(cleaned.count) caught=\(WhisperSilenceGuard.isSilenceArtifact(cleaned))")
             XCTAssertTrue(cleaned.isEmpty || WhisperSilenceGuard.isSilenceArtifact(cleaned),
                           "\(seconds) s of silence came back as [\(cleaned)], which the guard lets through")
         }

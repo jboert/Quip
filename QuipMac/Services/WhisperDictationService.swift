@@ -44,12 +44,14 @@ final class WhisperKitTranscriber: WhisperTranscriber, @unchecked Sendable {
     /// each of those with the fallback thresholds off or timestamps off:
     /// 0 characters, one empty segment, every time.
     ///
-    /// What that does not explain: 81 real dictations did get text with the
-    /// prompt in place, and 73 of them were not the first after a launch (the
-    /// first one ran without the prompt, because the tokenizer was not loaded
+    /// What that does not explain: of the 81 real dictations Whisper did
+    /// answer, 73 were not the first after a launch, so they had the prompt
+    /// (the first one ran without it, because the tokenizer was not loaded
     /// yet). So a prompt empties the transcript for synthetic speech always
     /// and for real speech nearly always, not always; why some got through is
-    /// not known.
+    /// not known. And not every empty one was the prompt: the first dictation
+    /// after a launch had no prompt and usually failed anyway, on the model
+    /// load (`kitConfig`).
     ///
     /// Jargon is still corrected: the phone's corrector rewrites the final
     /// transcript. If a later WhisperKit decodes with a prompt again, prove it

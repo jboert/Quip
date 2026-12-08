@@ -41,14 +41,22 @@ enum WhisperSilenceGuard {
         "subtitles by the amara org community",
     ]
 
-    /// True for a cleaned transcript that is nothing but punctuation, or that
-    /// is exactly one of `phrases`. An empty transcript is not an artifact:
-    /// there is nothing to drop.
+    /// True for a cleaned transcript that is nothing but punctuation, or in
+    /// which EVERY sentence is one of `phrases` ("Thank you.", and also
+    /// "Thank you. Thank you." or "Thank you. Bye.", which a longer silence
+    /// can come back as). One sentence that is not on the list makes the whole
+    /// transcript real: "Thank you. Now run the tests." goes through intact.
+    /// An empty transcript is not an artifact: there is nothing to drop.
     static func isSilenceArtifact(_ cleaned: String) -> Bool {
         guard !cleaned.isEmpty else { return false }
-        let normalized = normalize(cleaned)
-        return normalized.isEmpty || phrases.contains(normalized)
+        let sentences = cleaned
+            .components(separatedBy: sentenceEnds)
+            .map(normalize)
+            .filter { !$0.isEmpty }
+        return sentences.allSatisfy { phrases.contains($0) }
     }
+
+    private static let sentenceEnds = CharacterSet(charactersIn: ".!?…\n\r")
 
     /// Lowercased, every run of non-alphanumerics turned into one space.
     static func normalize(_ text: String) -> String {

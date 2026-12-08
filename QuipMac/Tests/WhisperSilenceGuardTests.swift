@@ -26,6 +26,21 @@ final class WhisperSilenceGuardTests: XCTestCase {
         }
     }
 
+    /// A longer silence can come back as the phrase more than once.
+    func testATranscriptMadeOnlyOfListedSentencesIsCaught() {
+        for text in ["Thank you. Thank you.", "Thank you. Bye.", "Thank you!\nThank you.", "you. you. you."] {
+            XCTAssertTrue(WhisperSilenceGuard.isSilenceArtifact(text), text)
+        }
+    }
+
+    /// One real sentence keeps the whole transcript, listed sentences included.
+    func testOneRealSentenceKeepsEverything() {
+        for text in ["Thank you. Now run the tests.", "Run the tests. Thank you.", "Thank you thank you",
+                     "Bye. See you at 3.5 percent."] {
+            XCTAssertFalse(WhisperSilenceGuard.isSilenceArtifact(text), text)
+        }
+    }
+
     func testAnEmptyTranscriptIsNotAnArtifact() {
         XCTAssertFalse(WhisperSilenceGuard.isSilenceArtifact(""))
     }
