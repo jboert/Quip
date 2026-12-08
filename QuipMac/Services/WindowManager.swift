@@ -1787,6 +1787,12 @@ final class WindowManager {
         /// the log only; nothing acts on it.
         case ok([Iterm2SessionInfo], unreadableWindows: Set<CGWindowID>,
                 errorNumbers: [CGWindowID: Int] = [:])
+        /// iTerm2 is not running (or has not finished launching), so NO script was
+        /// sent. Deliberately neither `.ok([])` nor `.failed`: `.ok([])` clears
+        /// every mapping and logs a false `recovered`, which a quit during a
+        /// failure streak, or iTerm2 relaunching after an update, would trigger.
+        /// `applyIterm2SessionFetch` leaves mappings, streak and log untouched.
+        case notRunning
         /// The AppleScript errored — a busy iTerm2, an AppleEvent timeout, or a
         /// consent prompt nobody has answered. Not evidence about sessions.
         ///
@@ -1807,8 +1813,16 @@ final class WindowManager {
 
     /// Fetch subtitles off main — runs AppleScript that can block for 1-3 seconds.
     /// Returns a dictionary of CGWindowID → directory info (basename + full path).
-    nonisolated static func fetchSubtitles() -> [CGWindowID: SubtitleInfo] {
+    ///
+    /// `isRunning` and `run` are injectable so a test can prove no script is
+    /// sent when iTerm2 is not running (Q-98): `tell application` LAUNCHES a
+    /// target that is not running, so a 2-second poll must ask first.
+    nonisolated static func fetchSubtitles(
+        isRunning: (String) -> Bool = WindowManager.isAppRunning(bundleId:),
+        run: (String) -> AppleScriptRunner.Output = { AppleScriptRunner.run($0, cached: true) }
+    ) -> [CGWindowID: SubtitleInfo] {
         var result: [CGWindowID: SubtitleInfo] = [:]
+        guard isRunning(TerminalApp.iterm2.bundleIdentifier) else { return result }
 
         // iTerm2 subtitles via AppleScript
         let script = """
@@ -1831,7 +1845,7 @@ final class WindowManager {
         return output
         """
 
-        let asResult = AppleScriptRunner.run(script, cached: true)
+        let asResult = run(script)
         if !asResult.failed, let output = asResult.stringValue {
             for line in output.components(separatedBy: "\n") where !line.isEmpty {
                 let parts = line.split(separator: ":", maxSplits: 1)
@@ -1845,6 +1859,17 @@ final class WindowManager {
         }
 
         return result
+    }
+
+    /// Whether an app with this bundle id is running AND has finished launching.
+    /// Sends no Apple event and launches nothing; safe from any thread.
+    ///
+    /// `isFinishedLaunching` matters: a `tell` sent while iTerm2 is still
+    /// restoring its windows at login blocks the one serial AppleScript queue
+    /// until the app answers.
+    nonisolated static func isAppRunning(bundleId: String) -> Bool {
+        NSRunningApplication.runningApplications(withBundleIdentifier: bundleId)
+            .contains { $0.isFinishedLaunching }
     }
 
     /// One iTerm2 window as seen by a full "scan all" pass — used by the
@@ -1969,7 +1994,15 @@ final class WindowManager {
         return result.stringValue == "ok"
     }
 
-    nonisolated static func fetchIterm2SessionIds() -> Iterm2SessionFetch {
+    ///
+    /// `isRunning` / `run` are injectable for the same reason as in
+    /// `fetchSubtitles`. iTerm2 not running is `.notRunning`, which is not
+    /// evidence about sessions either way.
+    nonisolated static func fetchIterm2SessionIds(
+        isRunning: (String) -> Bool = WindowManager.isAppRunning(bundleId:),
+        run: (String) -> AppleScriptRunner.Output = { AppleScriptRunner.run($0, cached: true) }
+    ) -> Iterm2SessionFetch {
+        guard isRunning(TerminalApp.iterm2.bundleIdentifier) else { return .notRunning }
         // bounds of w returns {left, top, right, bottom} in screen coordinates
         // with top-left origin — same as CGWindowList. We join the four with
         // commas and use TAB to separate from the UUID so titles (or UUIDs
@@ -2020,7 +2053,7 @@ final class WindowManager {
         return output
         """
 
-        let asResult = AppleScriptRunner.run(script, cached: true)
+        let asResult = run(script)
         // `.failed` is NOT "no sessions" — see `Iterm2SessionFetch`. Reporting
         // it as an empty list made the caller wipe every good mapping.
         if let message = asResult.errorMessage {
@@ -2192,7 +2225,12 @@ final class WindowManager {
 
     /// Consecutive `.failed` fetches. Drives the log throttle below — and it is
     /// the only reason anyone can tell a healthy session map from a frozen one.
-    private var failedSessionFetchStreak = 0
+    private(set) var failedSessionFetchStreak = 0
+
+    /// Where session-map health lines go. An instance property so a test can
+    /// capture them; the default writes to `injection.log`.
+    @ObservationIgnored
+    var sessionMapLogSink: (String) -> Void = { appendSessionMapLog($0) }
 
     /// Log the first failure, then every `sessionFetchLogEvery`-th. The poll
     /// runs every 2s, so an unthrottled line per drop would bury the file it
@@ -2234,25 +2272,30 @@ final class WindowManager {
     /// iTerm2 — looks exactly like a healthy system from the outside, while
     /// every send runs against ids nothing is refreshing any more.
     func applyIterm2SessionFetch(_ fetch: Iterm2SessionFetch) {
+        // iTerm2 is not up: no script was sent and nothing was learned. Touch
+        // nothing — not the mappings, not the failure streak, not the log. A
+        // `recovered` line here would be false, and clearing would unmap windows
+        // of an iTerm2 that is only relaunching.
+        if case .notRunning = fetch { return }
         guard case .ok(let sessions, let unreadable, let errorNumbers) = fetch else {
             var reason = ""
             if case .failed(let why) = fetch { reason = why }
             failedSessionFetchStreak += 1
             if failedSessionFetchStreak == 1
                 || failedSessionFetchStreak % Self.sessionFetchLogEvery == 0 {
-                appendSessionMapLog(Self.sessionFetchFailureLine(
+                sessionMapLogSink(Self.sessionFetchFailureLine(
                     streak: failedSessionFetchStreak, reason: reason))
             }
             return
         }
         if failedSessionFetchStreak > 0 {
-            appendSessionMapLog("SESSION_FETCH recovered after=\(failedSessionFetchStreak)")
+            sessionMapLogSink("SESSION_FETCH recovered after=\(failedSessionFetchStreak)")
             failedSessionFetchStreak = 0
         }
         if !unreadable.isEmpty {
             // Not a throttled streak: this is per-pass and self-limiting, and it
             // names windows whose mapping is deliberately older than the rest.
-            appendSessionMapLog(Self.sessionFetchPartialLine(
+            sessionMapLogSink(Self.sessionFetchPartialLine(
                 unreadable: unreadable, errorNumbers: errorNumbers))
         }
         applyIterm2SessionIds(sessions, preserving: unreadable)

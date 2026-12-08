@@ -1117,6 +1117,7 @@ private static let recentScrapeTTL: TimeInterval = 0.75
         case .ok: return "the read actually succeeded"
         case .failed: return "the content read failed (suspect a revoked Automation/Accessibility grant)"
         case .sessionGone: return "the iTerm2 session id is not in iTerm's session tree (stale session map, NOT permissions)"
+        case .appNotRunning: return "the terminal app is not running, so there was nothing to read (NOT permissions)"
         }
     }
 
@@ -1186,6 +1187,8 @@ private static let recentScrapeTTL: TimeInterval = 0.75
                               + "(stale session map, NOT permissions)"
                     case .failed:
                         why = "the content read failed"
+                    case .appNotRunning:
+                        why = "the terminal app is not running, so there was nothing to read"
                     case .ok:
                         why = "reads succeeded but the buffer was empty"
                     }
@@ -2205,6 +2208,9 @@ private static let recentScrapeTTL: TimeInterval = 0.75
                             case .failed:
                                 KokoroTTSDebug.log("request_content read failed for \(wid)")
                                 redacted = "[Quip could not read this window — check Automation/Accessibility permissions for Quip]"
+                            case .appNotRunning:
+                                KokoroTTSDebug.log("request_content terminal app not running for \(wid)")
+                                redacted = "[This terminal app is not running on the Mac]"
                             case .sessionGone:
                                 KokoroTTSDebug.log("request_content session gone for \(wid)")
                                 redacted = "[Quip lost track of this iTerm2 session — it should recover on its own in a moment]"
@@ -3993,7 +3999,7 @@ private static let recentScrapeTTL: TimeInterval = 0.75
                     // (self-heal landed mid-window) must not be reported gone.
                     lastReadWasSessionGone = true
                     return ""
-                case .failed:
+                case .failed, .appNotRunning:
                     lastReadWasSessionGone = false
                     return ""
                 }

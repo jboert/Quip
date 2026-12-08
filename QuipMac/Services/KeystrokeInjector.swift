@@ -1311,6 +1311,11 @@ final class KeystrokeInjector {
         /// window → tab → session tree (or we had none). Points at the session
         /// map, not at permissions.
         case sessionGone
+        /// The terminal app itself is not running (or has not finished
+        /// launching), so there is nothing to read and no script was sent —
+        /// `tell application` would have LAUNCHED it. Not `.sessionGone`: that
+        /// drives the session-heal path, and there is no session map to heal.
+        case appNotRunning
     }
 
     /// Emitted by the iTerm2 read script when the session walk completes without
@@ -1344,7 +1349,23 @@ final class KeystrokeInjector {
     /// instead of the visible screen (`contents`). Only the phone's
     /// `request_content` read wants it (GH #37); detectors keep reading the
     /// screen. iTerm2's `contents` already includes scrollback.
-    nonisolated func readContentDetailed(terminalApp: TerminalApp, cgWindowNumber: CGWindowID = 0, iterm2SessionId: String? = nil, fullHistory: Bool = false) -> ContentRead {
+    ///
+    /// `isRunning` / `run` are injectable so a test can assert that no script
+    /// is sent when the terminal is not running (Q-98): this runs every 2s per
+    /// tracked window and `tell application` launches a target that is not up.
+    nonisolated func readContentDetailed(
+        terminalApp: TerminalApp,
+        cgWindowNumber: CGWindowID = 0,
+        iterm2SessionId: String? = nil,
+        fullHistory: Bool = false,
+        isRunning: (String) -> Bool = WindowManager.isAppRunning(bundleId:),
+        run: (String) -> AppleScriptRunner.Output = { AppleScriptRunner.run($0, cached: true) }
+    ) -> ContentRead {
+        // Before the switch, so an iTerm2 with no session id reports "not
+        // running" rather than "session gone".
+        if terminalApp != .claudeDesktop, !isRunning(terminalApp.bundleIdentifier) {
+            return .appNotRunning
+        }
         let script: String
         switch terminalApp {
         case .claudeDesktop:
@@ -1405,7 +1426,7 @@ final class KeystrokeInjector {
             """
         }
 
-        let result = AppleScriptRunner.run(script, cached: true)
+        let result = run(script)
         if result.failed { return .failed }
         guard let raw = result.stringValue else { return .failed }
         // Checked against the raw output, before trimming/redaction, so neither
