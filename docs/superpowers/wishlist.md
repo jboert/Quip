@@ -4,6 +4,29 @@ Future features, improvements, and known bugs tracked for eventual implementatio
 
 ---
 
+## Session log — 2026-12-08 (bug sweep, reinstall, stale builds)
+
+Handoff `docs/superpowers/handoffs/2026-12-08-session-handoff.md`. Board: Q-93 to Q-98, Q-92 (Mac side).
+
+- **Done:**
+  - The Mac app builds again under xcodegen 2.49 and a fresh clone can generate both projects (`53be01d`, `35997ff`).
+  - Quip no longer grows 330 MB a minute (`82d370d`, Q-94).
+  - iTerm2 scripts go by bundle id (`7356fdf`) and a failed session fetch logs the AppleScript error and its number (`073d1ec`).
+  - The gate has a live default simulator and runs its guards on Mac and iOS changes (`a12a1f6`, `8f1dec3`).
+- **Installed:** Mac `073d1ec` (HEAD `8f1dec3` adds comments and tools only). Primary iPhone `35997ff`; no iOS code has changed since. Stale builds: `mdfind` finds only `/Applications/Quip.app`.
+- **Not proven:** why the phone lost iTerm2 for 26 hours on 12-07/08 (Q-93). `7356fdf`'s commit message states a cause as fact; `073d1ec` corrects it.
+- **Found, not fixed:** Q-95 (the phone's push token is removed on every send), Q-96 (Mac Whisper answers 4 dictations in 175), Q-97 (Keychain read every second), Q-98 (the poll may launch iTerm2).
+- **Smaller, from the log sweep:**
+  - `focusWindow: 2 AX windows match on position, size and title — refusing to guess` 8 times in 7 days: a tap on the phone does not bring the window forward when two iTerm2 windows are stacked exactly.
+  - `kokoro.log` is a catch-all: `WebSocketServer.swift` writes every received message to it on the main thread, one open/seek/write/close per line (24,785 `audio_chunk` lines since 11-29).
+  - `SESSION_FETCH partial` is not throttled (about 130 lines in 20 minutes on 11-14).
+  - 87% of accepted connections in `websocket.log` are probes reaped at 10 s (by design).
+- **Owner's Mac, not Quip:** the keychain search list has 17 dead `eas-build-*.keychain` entries (`security list-keychains`); four simulators are listed "unavailable" (`xcrun simctl delete unavailable`).
+- **Acceptance flow (owner):**
+  1. Force-quit Quip on the phone, reopen it, send a line to an iTerm2 window.
+  2. After the next reboot or iTerm2 update, without restarting Quip, send again. If it fails, `grep SESSION_FETCH ~/Library/Logs/Quip/injection.log | tail -3` now gives the reason.
+  3. `ps -o rss= -p $(pgrep -f /Applications/Quip.app/Contents/MacOS/Quip)` after a day of use: hundreds of MB, not GB.
+
 ## Session log — 2026-11-08 (Q-91 phase 1 code-complete: S10-S12, review, R2)
 
 Plan `docs/superpowers/plans/2026-11-06-q91-windows-host.md`, install guide `QuipWindows/README.md`. Board: Q-91, Q-92.

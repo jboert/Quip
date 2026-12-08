@@ -91,3 +91,56 @@ two briefs from the bullet points above.
 - Board and wishlist are not updated for today yet.
 - The three untracked ruflo files at the repo root (`agentdb.rvf`,
   `agentdb.rvf.lock`, `ruvector.db`) were there before this session; untouched.
+
+## Addendum, same day (after the agents reported)
+
+**This supersedes parts of the text above.** Resume line now: "Continue from
+docs/superpowers/handoffs/2026-12-08-session-handoff.md: pick up Q-93, Q-95,
+Q-96, Q-97 or Q-98 from the board."
+
+### Corrections to the above
+
+- **The iTerm2 outage's cause is not proven** (Skepti Cal). It began
+  2026-12-07T16:46:37Z, six seconds after iTerm2 updated itself to 3.7.9, not
+  at the reboot, and lasted 26.5 hours, not 16. `injection.log` holds a
+  `kind=tccDenied … Not authorized to send Apple events to iTerm.` inside it.
+  -2741 was never seen in Quip. The 11-14 streak does not follow that reboot.
+  `7356fdf`'s message states the by-name cause as fact; `073d1ec`'s message
+  corrects it. Board: Q-93.
+- **The build installed at 12:44 (`35997ff`) leaked 330 MB a minute** (Reese
+  Search). Not caused by the day's changes, but it was live for 21 minutes and
+  reached 6.0 GB. Replaced at 13:05.
+
+### Commits after the first handoff
+
+| Commit | Why |
+|--------|-----|
+| `82d370d` | Memory grew 330 MB a minute: the Claude-mode poll queued passes without bound and nothing drained the autorelease pool. One pass at a time; one pool per script. |
+| `073d1ec` | A failed session fetch logs the AppleScript error number. Its message records why `7356fdf`'s root cause is unproven. |
+| `8f1dec3` | The gate's guards run on QuipMac/ and QuipiOS/ changes; a dead simulator gets a clear error; comments no longer state the unproven cause as fact. |
+
+### Install state now
+
+- Mac: `/Applications/Quip.app` is `073d1ec`, running under launchd since
+  13:05:14 MST. Memory 221 MB at 0:45, 370 MB at 6:11 and flat. HEAD adds
+  comments and tools only.
+- iPhone: `35997ff`, unchanged; not relaunched by the owner yet.
+- Stale builds: none. `mdfind` finds only `/Applications/Quip.app`; no Quip
+  DerivedData, no scratch worktree, no probes.
+
+### Agents' outcomes
+
+- Skepti Cal: **SHIP WITH FOLLOW-UPS.** Acted on: guards now run where needed,
+  regex widened, error number logged, comments corrected. Not acted on: the Mac
+  sidebar's by-name script, per-window errors still drop their AppleScript
+  error, the hard-coded simulator UDID stays (with a clear failure now), no
+  test wires `applyIterm2SessionFetch` to the log line. The commit-message
+  claims it faulted cannot be changed (no history rewrite).
+- Reese Search: the leak (fixed), and Q-95 to Q-98 (open).
+
+### Final gate (at `8f1dec3`)
+
+Harness 62 checks and 24 check-script assertions, fake-mac 49, watchdog 91,
+QuipMac 1395 tests, QuipiOS 1578 tests: all pass. QuipWindows cargo last ran
+green at the `--all` run before `53be01d` (no Windows change since). Skipped
+here as always: QuipLinux, QuipAndroid, Win32 UI tests.
