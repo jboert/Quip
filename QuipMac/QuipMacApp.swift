@@ -2210,7 +2210,7 @@ private static let recentScrapeTTL: TimeInterval = 0.75
                                 redacted = "[Quip could not read this window — check Automation/Accessibility permissions for Quip]"
                             case .appNotRunning:
                                 KokoroTTSDebug.log("request_content terminal app not running for \(wid)")
-                                redacted = "[This terminal app is not running on the Mac]"
+                                redacted = "[Quip could not read this window: \(termApp.rawValue) is not running on the Mac]"
                             case .sessionGone:
                                 KokoroTTSDebug.log("request_content session gone for \(wid)")
                                 redacted = "[Quip lost track of this iTerm2 session — it should recover on its own in a moment]"

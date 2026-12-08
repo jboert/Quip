@@ -2232,6 +2232,33 @@ final class WindowManager {
     @ObservationIgnored
     var sessionMapLogSink: (String) -> Void = { appendSessionMapLog($0) }
 
+    /// Consecutive "iTerm2 is not running" answers while iTerm2 windows are
+    /// still on screen. The two cannot both be true for long: a quit window is
+    /// dropped after `vanishGrace`. If they stay true, the running check is
+    /// wrong, and since `.notRunning` sends nothing and logs nothing, every
+    /// send would drop as `sessionNotFound` with no line saying why: the
+    /// silent total failure the `SESSION_FETCH failed` line exists to expose.
+    @ObservationIgnored
+    private(set) var notRunningWithWindowsStreak = 0
+
+    /// Fetches run about every 10 s, so the third is past `vanishGrace` twice.
+    private static let notRunningLogAfter = 3
+
+    nonisolated static func sessionFetchSkippedLine(streak: Int, windows: Int) -> String {
+        "SESSION_FETCH skipped streak=\(streak) reason=iterm2-reported-not-running windows-tracked=\(windows)"
+    }
+
+    private func noteNotRunningFetch() {
+        let tracked = windows.filter { $0.bundleId == TerminalApp.iterm2.bundleIdentifier }.count
+        guard tracked > 0 else { notRunningWithWindowsStreak = 0; return }
+        notRunningWithWindowsStreak += 1
+        if notRunningWithWindowsStreak == Self.notRunningLogAfter
+            || notRunningWithWindowsStreak % Self.sessionFetchLogEvery == 0 {
+            sessionMapLogSink(Self.sessionFetchSkippedLine(
+                streak: notRunningWithWindowsStreak, windows: tracked))
+        }
+    }
+
     /// Log the first failure, then every `sessionFetchLogEvery`-th. The poll
     /// runs every 2s, so an unthrottled line per drop would bury the file it
     /// writes to within minutes of a revoked Automation grant.
@@ -2276,7 +2303,11 @@ final class WindowManager {
         // nothing — not the mappings, not the failure streak, not the log. A
         // `recovered` line here would be false, and clearing would unmap windows
         // of an iTerm2 that is only relaunching.
-        if case .notRunning = fetch { return }
+        if case .notRunning = fetch {
+            noteNotRunningFetch()
+            return
+        }
+        notRunningWithWindowsStreak = 0
         guard case .ok(let sessions, let unreadable, let errorNumbers) = fetch else {
             var reason = ""
             if case .failed(let why) = fetch { reason = why }

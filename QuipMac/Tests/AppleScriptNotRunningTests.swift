@@ -83,6 +83,41 @@ final class AppleScriptNotRunningTests: XCTestCase {
         XCTAssertEqual(wm.windows[0].iterm2Tty, "ttys007")
     }
 
+    /// `.notRunning` sends nothing and logs nothing. If the running check were
+    /// ever wrong, every send would drop with no line saying why. iTerm2
+    /// windows still on screen after three fetches is that contradiction.
+    func testNotRunningWithItermWindowsStillTrackedIsLoggedOnTheThirdFetch() {
+        let wm = WindowManager()
+        var lines: [String] = []
+        wm.sessionMapLogSink = { lines.append($0) }
+        wm.windows = [ManagedWindow(
+            id: "com.googlecode.iterm2.7", name: "claude", app: "iTerm2", subtitle: "",
+            bundleId: "com.googlecode.iterm2", icon: nil, isEnabled: true,
+            assignedColor: "#F5A623", pid: 1, windowNumber: 7,
+            bounds: CGRect(x: 0, y: 0, width: 800, height: 600),
+            iterm2SessionId: "UUID-7", iterm2Tty: "ttys007")]
+
+        wm.applyIterm2SessionFetch(.notRunning)
+        wm.applyIterm2SessionFetch(.notRunning)
+        XCTAssertTrue(lines.isEmpty, "a quit window is still tracked for a few seconds: not news yet")
+        wm.applyIterm2SessionFetch(.notRunning)
+        XCTAssertEqual(lines, ["SESSION_FETCH skipped streak=3 reason=iterm2-reported-not-running windows-tracked=1"])
+        wm.applyIterm2SessionFetch(.notRunning)
+        XCTAssertEqual(lines.count, 1, "throttled after the first line")
+        XCTAssertEqual(wm.windows[0].iterm2SessionId, "UUID-7", "still touches no mapping")
+
+        wm.applyIterm2SessionFetch(.ok([], unreadableWindows: []))
+        XCTAssertEqual(wm.notRunningWithWindowsStreak, 0, "any real answer ends the streak")
+    }
+
+    func testNotRunningWithNoItermWindowsLogsNothingEver() {
+        let wm = WindowManager()
+        var lines: [String] = []
+        wm.sessionMapLogSink = { lines.append($0) }
+        for _ in 0..<40 { wm.applyIterm2SessionFetch(.notRunning) }
+        XCTAssertTrue(lines.isEmpty, "iTerm2 quit and its windows gone is the normal case")
+    }
+
     // MARK: readContentDetailed
 
     func testReadNotRunningSendsNoScriptForBothTerminals() {
