@@ -86,7 +86,11 @@ final class SpeechService {
     /// and must not mutate transcribedText / isRecording.
     @ObservationIgnored private var activeSessionToken: UUID?
 
+    /// The remote press being RECORDED. On release it moves to `remoteLedger`.
     @ObservationIgnored private var remoteSession: RemoteSpeechSession?
+    /// Released remote presses waiting for the Mac, each with its own
+    /// completion: a new press must not lose the one before it.
+    @ObservationIgnored private let remoteLedger = RemoteDictationLedger()
     /// Resolver closure — returns the *current* active WebSocketClient at the
     /// moment of each PTT press. Replaces a prior `weak var webSocket` that
     /// got nilled when its initial target (a placeholder created before
@@ -111,7 +115,12 @@ final class SpeechService {
         webSocketResolver = resolver
         if let client = resolver() {
             client.onTranscriptResult = { [weak self] sid, text, error in
-                self?.remoteSession?.handleTranscript(sessionId: sid, text: text, error: error)
+                guard let self else { return }
+                // Released presses first: by the time the Mac answers, a
+                // newer press may own `remoteSession`.
+                if !self.remoteLedger.route(sessionId: sid, text: text, error: error) {
+                    self.remoteSession?.handleTranscript(sessionId: sid, text: text, error: error)
+                }
             }
         }
     }
@@ -204,6 +213,9 @@ final class SpeechService {
 
         let sessionToken = UUID()
         activeSessionToken = sessionToken
+        // A remote press that was never released (the app went away mid-press)
+        // must not be taken for this press's session at the next release.
+        remoteSession = nil
 
         let path: PTTPath
         if let ws = webSocket {
@@ -264,6 +276,7 @@ final class SpeechService {
             }
             let session = RemoteSpeechSession(sessionId: sessionToken, sender: sender)
             remoteSession = session
+            remoteLedger.beginPress(sessionToken)
             // Display-only SFSpeech captions while remote Whisper handles the
             // authoritative transcript. Mac's final text overwrites this on
             // stopRecording. Stale-session guard so a captions update from a
@@ -275,6 +288,10 @@ final class SpeechService {
                 onCaption: { [weak self] text in
                     DispatchQueue.main.async {
                         guard let self else { return }
+                        // Kept per press as well: a newer press clears
+                        // `transcribedText`, and this press may still need its
+                        // captions if the Mac sends nothing.
+                        self.remoteLedger.noteCaption(text, for: sessionToken)
                         guard self.activeSessionToken == sessionToken else { return }
                         self.transcribedText = text
                     }
@@ -302,40 +319,42 @@ final class SpeechService {
 
         if let session = remoteSession {
             NSLog("[Quip][PTT] stopRecording taking REMOTE path")
-            let sessionToken = activeSessionToken
-            Task { @MainActor [weak self] in
-                await session.stop { [weak self] text in
-                    NSLog("[Quip][PTT] remote session.stop fired textLen=%d", text.count)
-                    guard let self else {
-                        NSLog("[Quip][PTT] remote completion guard FAILED selfNil")
-                        return
-                    }
-                    guard self.activeSessionToken == sessionToken else {
-                        NSLog("[Quip][PTT] remote completion guard FAILED tokenMismatch")
-                        return
-                    }
-                    let cb = self.pendingStopCompletion
-                    self.pendingStopCompletion = nil
-                    // Remote Whisper has NO contextualStrings biasing, so this is
-                    // the path that mangles Quip terms most. Correct the FINAL
-                    // transcript here (separate exit from the local `finished`
-                    // branch) before it reaches transcribedText / the send path.
-                    //
-                    // Empty text means the safety timeout fired (or Mac errored)
-                    // — fall back to the live SFSpeech captions instead of wiping
-                    // the utterance. If the user truly said nothing, captions are
-                    // empty too and this is a no-op.
-                    let raw = text.isEmpty ? self.transcribedText : text
-                    let corrected = TranscriptCorrector.shared.correct(raw)
-                    // used=captions means the Mac's Whisper sent nothing back
-                    // (timeout or error) and the phone's captions stood in.
-                    PhoneLog.log("ptt stop path=remote whisper_chars=\(text.count) used=\(text.isEmpty ? "captions" : "whisper") chars=\(corrected.count)")
+            let sessionToken = session.sessionId
+            // The press leaves the shared slots here and resolves through the
+            // ledger with its OWN completion. Before, a press that began while
+            // the Mac was still transcribing this one replaced the session and
+            // the token, and this dictation was dropped without a log line.
+            remoteSession = nil
+            pendingStopCompletion = nil
+            remoteLedger.release(session) { [weak self] text, captions in
+                NSLog("[Quip][PTT] remote session.stop fired textLen=%d", text.count)
+                // Remote Whisper has NO contextualStrings biasing, so this is
+                // the path that mangles Quip terms most. Correct the FINAL
+                // transcript here (separate exit from the local `finished`
+                // branch) before it reaches transcribedText / the send path.
+                //
+                // Empty text means the safety timeout fired, the Mac errored,
+                // or the Mac withheld a silence phrase: fall back to the
+                // captions heard during this press instead of wiping the
+                // utterance. If the user truly said nothing, captions are
+                // empty too and this is a no-op.
+                let choice = RemoteDictationOutcome.choose(macText: text, captions: captions)
+                let corrected = TranscriptCorrector.shared.correct(choice.raw)
+                // A newer press owns the shared state by now when this is false.
+                let isCurrent = self?.activeSessionToken == sessionToken
+                // used=captions means the Mac's Whisper sent nothing back and
+                // the phone's captions stood in.
+                PhoneLog.log(RemoteDictationOutcome.logLine(
+                    whisperChars: text.count, captionChars: captions.count,
+                    usedWhisper: choice.usedWhisper, finalChars: corrected.count,
+                    late: !isCurrent))
+                if let self, isCurrent {
                     self.transcribedText = corrected
                     self.activeSessionToken = nil
-                    self.remoteSession = nil
-                    NSLog("[Quip][PTT] remote firing cb pendingNotNil=%d", cb != nil ? 1 : 0)
-                    cb?(corrected)
                 }
+                NSLog("[Quip][PTT] remote firing cb completionNotNil=%d current=%d",
+                      completion != nil ? 1 : 0, isCurrent ? 1 : 0)
+                completion?(corrected)
             }
             isRecording = false
             // Ask the forwarding tap to stop, but leave the engine armed.
