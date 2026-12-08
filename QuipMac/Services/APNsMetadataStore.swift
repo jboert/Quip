@@ -22,6 +22,57 @@ import Security
 ///
 /// Under XCTest every read, write and delete goes to an in-memory backing and
 /// the migration uses a throwaway UserDefaults suite (see "Test backing").
+/// Q-97: the 5 s permission probe re-read the APNs Keychain items every tick,
+/// forever (5 reads per 5 s, measured). One lock-guarded, time-limited cache
+/// serves both APNs stores, because `keyId` resolves from the .p8 item's label
+/// too, so a write to either store must drop entries of both.
+///
+/// Rules: only a successful read or a definite "not found" is cached (any
+/// other status, such as the login keychain still locked at startup, is not,
+/// so it cannot stick as "APNs not configured"); every entry expires after
+/// `ttl`, so a change made outside Quip (Keychain Access) is seen within a
+/// minute and `APNsKeychainLog.noteRead` keeps seeing changes; the .p8 key
+/// bytes are never stored here, only existence and the Key ID label.
+enum APNsKeychainCache {
+    static let ttl: TimeInterval = 60
+
+    /// Injectable for tests.
+    nonisolated(unsafe) static var now: () -> Date = { Date() }
+
+    private struct Entry<T> { let value: T; let at: Date }
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var metadata: [String: Entry<String?>] = [:]
+    nonisolated(unsafe) private static var label: Entry<String?>?
+    nonisolated(unsafe) private static var hasKey: Entry<Bool>?
+
+    private static func fresh<T>(_ e: Entry<T>?) -> T? {
+        guard let e, now().timeIntervalSince(e.at) < ttl else { return nil }
+        return e.value
+    }
+
+    /// Outer nil = miss; inner nil = cached "absent".
+    static func metadata(_ account: String) -> String?? {
+        lock.withLock { fresh(metadata[account]) }
+    }
+    static func storeMetadata(_ account: String, _ value: String?) {
+        lock.withLock { metadata[account] = Entry(value: value, at: now()) }
+    }
+    static func keyIdLabel() -> String?? { lock.withLock { fresh(label) } }
+    static func storeKeyIdLabel(_ value: String?) {
+        lock.withLock { label = Entry(value: value, at: now()) }
+    }
+    static func hasKeyValue() -> Bool? { lock.withLock { fresh(hasKey) } }
+    static func storeHasKey(_ value: Bool) {
+        lock.withLock { hasKey = Entry(value: value, at: now()) }
+    }
+
+    /// Every write path in either store calls this.
+    static func invalidateAll() {
+        lock.withLock { metadata.removeAll(); label = nil; hasKey = nil }
+    }
+}
+
 enum APNsMetadataStore {
     private static let service = "com.quip.mac.apns-metadata"
 
@@ -171,6 +222,10 @@ enum APNsMetadataStore {
     static func wipeForTests() {
         guard useTestBacking else { return }
         testBacking.removeAll()
+        APNsKeychainCache.invalidateAll()
+        APNsKeychainCache.now = { Date() }
+        resetBackingReadCounts()
+        testFailNextReads = 0
         let d = migrationDefaults
         for key in [legacyKeyIdDefault, legacyTeamIdDefault, legacyBundleIdDefault, migrationDoneKey] {
             d.removeObject(forKey: key)
@@ -179,8 +234,28 @@ enum APNsMetadataStore {
 
     // MARK: - Keychain primitives
 
+    /// Reads that reached the backing (Keychain or test backing). Tests only.
+    private static let countLock = NSLock()
+    nonisolated(unsafe) private static var backingReads = 0
+    /// Tests only: the next N backing reads fail with an indefinite error.
+    nonisolated(unsafe) static var testFailNextReads = 0
+    static var backingReadCount: Int { countLock.withLock { backingReads } }
+    static func resetBackingReadCounts() { countLock.withLock { backingReads = 0 } }
+
     private static func read(account: String) -> String? {
-        if useTestBacking { return testBacking[account] }
+        if let hit = APNsKeychainCache.metadata(account) { return hit }
+        let (value, definite) = readBacking(account: account)
+        if definite { APNsKeychainCache.storeMetadata(account, value) }
+        return value
+    }
+
+    /// `definite` is false for any status other than success / not found.
+    private static func readBacking(account: String) -> (value: String?, definite: Bool) {
+        countLock.withLock { backingReads += 1 }
+        if useTestBacking {
+            if testFailNextReads > 0 { testFailNextReads -= 1; return (nil, false) }
+            return (testBacking[account], true)
+        }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -194,13 +269,17 @@ enum APNsMetadataStore {
         // deleted; anything else is the Keychain refusing the read.
         APNsKeychainLog.noteRead(item: account, status: status)
         if status == errSecSuccess, let data = result as? Data {
-            return String(data: data, encoding: .utf8)
+            return (String(data: data, encoding: .utf8), true)
         }
-        return nil
+        return (nil, status == errSecItemNotFound)
     }
 
     @discardableResult
     private static func write(account: String, value: String) -> Bool {
+        // Dropped on every outcome (a failed add leaves the item in an unknown
+        // state), so the next read asks the Keychain once. All entries go: the
+        // resolved Key ID also depends on the key item's label.
+        defer { APNsKeychainCache.invalidateAll() }
         if useTestBacking { testBacking[account] = value; return true }
         let deleteQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,

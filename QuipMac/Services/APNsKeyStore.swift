@@ -25,6 +25,7 @@ enum APNsKeyStore {
     /// Settings UI shows the error via a status label.
     @discardableResult
     static func set(_ pemData: Data, keyId: String? = nil) -> Bool {
+        defer { APNsKeychainCache.invalidateAll() }
         if useTestBacking { testBacking = pemData; testBackingKeyId = keyId; return true }
         // Delete any existing item first — otherwise SecItemAdd returns
         // errSecDuplicateItem. Using SecItemUpdate would also work, but
@@ -60,8 +61,18 @@ enum APNsKeyStore {
     }
 
     /// Retrieve the PEM bytes, or nil if not set or the Keychain read fails.
-    static func get() -> Data? {
-        if useTestBacking { return testBacking }
+    ///
+    /// Never cached: the secret is read from the Keychain every time it is
+    /// asked for (Q-97 caches only existence and the Key ID label).
+    static func get() -> Data? { fetch().data }
+
+    /// `definite` is false for any status other than success / not found.
+    private static func fetch() -> (data: Data?, definite: Bool) {
+        countLock.withLock { backingReads += 1 }
+        if useTestBacking {
+            if testFailNextReads > 0 { testFailNextReads -= 1; return (nil, false) }
+            return (testBacking, true)
+        }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -74,13 +85,14 @@ enum APNsKeyStore {
         // Logged on change only, so "absent (-25300)" (never stored, or
         // deleted) reads differently from the Keychain refusing the read.
         APNsKeychainLog.noteRead(item: account, status: status)
-        if status == errSecSuccess { return result as? Data }
-        return nil
+        if status == errSecSuccess { return (result as? Data, true) }
+        return (nil, status == errSecItemNotFound)
     }
 
     /// Clear the stored key. Used by a future "reset APNs" button.
     @discardableResult
     static func clear() -> Bool {
+        defer { APNsKeychainCache.invalidateAll() }
         if useTestBacking { testBacking = nil; return true }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -94,12 +106,42 @@ enum APNsKeyStore {
         return status == errSecSuccess || status == errSecItemNotFound
     }
 
-    static var hasKey: Bool { APNsKeyStore.get() != nil }
+    /// Whether Quip can read the key. Cached for `APNsKeychainCache.ttl` (Q-97),
+    /// only as a boolean: the bytes are dropped at once. An indefinite status
+    /// (keychain locked) answers false for this call but is not cached.
+    /// Known trade-off: a key added or removed outside Quip is seen within
+    /// the TTL.
+    static var hasKey: Bool {
+        if let hit = APNsKeychainCache.hasKeyValue() { return hit }
+        let (data, definite) = fetch()
+        let value = data != nil
+        if definite { APNsKeychainCache.storeHasKey(value) }
+        return value
+    }
+
+    /// Reads that reached the backing. Tests only.
+    private static let countLock = NSLock()
+    nonisolated(unsafe) private static var backingReads = 0
+    /// Tests only: the next N backing reads fail with an indefinite error.
+    nonisolated(unsafe) static var testFailNextReads = 0
+    static var backingReadCount: Int { countLock.withLock { backingReads } }
+    static func resetBackingReadCounts() { countLock.withLock { backingReads = 0 } }
 
     /// The Key ID the stored key carries (its comment attribute), or nil
     /// when there is no key or it was imported before the kid rode along.
     static func keyIdLabel() -> String? {
-        if useTestBacking { return testBacking == nil ? nil : testBackingKeyId }
+        if let hit = APNsKeychainCache.keyIdLabel() { return hit }
+        let (value, definite) = keyIdLabelBacking()
+        if definite { APNsKeychainCache.storeKeyIdLabel(value) }
+        return value
+    }
+
+    private static func keyIdLabelBacking() -> (value: String?, definite: Bool) {
+        countLock.withLock { backingReads += 1 }
+        if useTestBacking {
+            if testFailNextReads > 0 { testFailNextReads -= 1; return (nil, false) }
+            return (testBacking == nil ? nil : testBackingKeyId, true)
+        }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -108,15 +150,17 @@ enum APNsKeyStore {
             kSecMatchLimit as String: kSecMatchLimitOne
         ]
         var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let attrs = result as? [String: Any],
-              let label = attrs[kSecAttrComment as String] as? String, !label.isEmpty else { return nil }
-        return label
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess else { return (nil, status == errSecItemNotFound) }
+        guard let attrs = result as? [String: Any],
+              let label = attrs[kSecAttrComment as String] as? String, !label.isEmpty else { return (nil, true) }
+        return (label, true)
     }
 
     /// Record the Key ID on the stored key. No key, nothing to record.
     @discardableResult
     static func setKeyIdLabel(_ keyId: String) -> Bool {
+        defer { APNsKeychainCache.invalidateAll() }
         if useTestBacking {
             guard testBacking != nil else { return false }
             testBackingKeyId = keyId.isEmpty ? nil : keyId
@@ -150,5 +194,9 @@ enum APNsKeyStore {
         guard useTestBacking else { return }
         testBacking = nil
         testBackingKeyId = nil
+        APNsKeychainCache.invalidateAll()
+        APNsKeychainCache.now = { Date() }
+        resetBackingReadCounts()
+        testFailNextReads = 0
     }
 }
