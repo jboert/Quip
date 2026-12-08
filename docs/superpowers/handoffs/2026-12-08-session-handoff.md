@@ -269,3 +269,46 @@ checks, QuipMac 1439 tests, QuipiOS 1578 tests, all pass. Not run: QuipWindows
     Terminal.app never launched. No `SESSION_FETCH` or `DROPPED` line.
 - Not seen: the banner on the phone itself (only the owner can), a dictation
   line in `whisper.log`, iTerm2 staying quit after a quit.
+
+## Addendum 5, same day ("did u test", "and fix")
+
+**Supersedes the install state in Addendum 4.**
+
+- Q-96, the Mac's Whisper answering almost no remote dictation, has a cause
+  and a fix (`155568c`, `952873e`, `cfcedd6`). The decode was seeded with the
+  Quip vocabulary as a prompt, and with WhisperKit 0.18.0 a prompt empties the
+  transcript: a sentence spoken by `say` gave 107 characters with no prompt
+  and 0 with any prompt, every time. The prompt is removed.
+- Found while testing that fix, both fixed before the install:
+  - Silence is answered with "Thank you." (twice for 45 s). The phone types
+    any non-empty Mac transcript, so `WhisperSilenceGuard` sends a transcript
+    made only of such phrases as empty and the phone's captions decide.
+  - The model was not loaded at `state=ready`; the first dictation after each
+    launch paid for the load. It loads at setup now.
+- Skepti Cal on `155568c`: **SHIP WITH FOLLOW-UPS**. It showed the commit's
+  explanation was wrong (of 81 dictations Whisper answered, 73 were not the
+  first after a launch) and raised the silence and load risks, which were then
+  measured and fixed. On `952873e`: **SHIP WITH FOLLOW-UPS**; its repeated
+  phrase finding was measured (45 s of silence) and fixed in `cfcedd6`, which
+  it has not read. No must-fix in either.
+- Wrong statements in pushed messages that cannot be amended: `155568c` says
+  the first dictation after each launch worked and the rest were empty, and
+  that its live test never downloads (it fetched a tokenizer into
+  `~/Documents/huggingface`; that copy is removed). `952873e` says "81 real
+  dictations did get text with the prompt" (73) and counts all 2660 empty
+  transcripts as the prompt's doing. Each later commit says so.
+- Gate at `cfcedd6`: harness 24 + 49, QuipMac 1480 (1 skipped, the opt-in
+  real-model test, which passes when run), all pass. QuipiOS and QuipWindows
+  unchanged since the full gate in Addendum 4. Skipped: QuipLinux,
+  QuipAndroid, Win32 UI tests.
+- Installed: Mac `cfcedd6` under launchd since 2026-12-08 15:52:21 MST.
+  iPhone `26a8680`. Stale builds: none.
+- Seen live on `cfcedd6`: `model=… loaded load_ms=3431` then `state=ready`;
+  `clientSelectedWindowId restored after restart`, this time from the value
+  the app stored itself.
+- Not seen: a dictation from the phone (no `transcribe` line exists yet), the
+  push banner on the phone.
+- Open, all on the board's Q-96 row: an invented sentence that is not on the
+  guard's list; the phone-side rule that would close it; no caption length in
+  the phone log; the model in memory from launch; a failed load pins small.en;
+  a hung load has no retry.
