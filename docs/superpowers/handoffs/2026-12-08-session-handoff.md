@@ -144,3 +144,70 @@ Harness 62 checks and 24 check-script assertions, fake-mac 49, watchdog 91,
 QuipMac 1395 tests, QuipiOS 1578 tests: all pass. QuipWindows cargo last ran
 green at the `--all` run before `53be01d` (no Windows change since). Skipped
 here as always: QuipLinux, QuipAndroid, Win32 UI tests.
+
+## Addendum 2, same day (round two: "commit to the fixes")
+
+**This supersedes the install state and resume line above.** Resume line now:
+"Continue from docs/superpowers/handoffs/2026-12-08-session-handoff.md: read
+whisper.log and push.log for Q-96 and Q-95, then the review follow-ups."
+
+### Team and outcomes
+
+- Connie Ductor (lead): Q-96 logging, integration, one race fix, the gate, the
+  install.
+- Bill D. It: Q-98 and the Q-93 leftovers. Done. Did not see a failing test
+  first.
+- Penny Push: Q-97 and Q-95. Done. Did not see a failing test first for the
+  final design.
+- Skepti Cal (read-only, assigned at kickoff): challenged the plan before any
+  code, then reviewed the combined diff. **Verdict: SHIP WITH FOLLOW-UPS**, no
+  must-fix. It caught that both writers' worktrees had been created from
+  `origin/main` (77 commits behind `eb-branch`); both redid their work on
+  `4cb675a`.
+
+### Commits (all pushed to `origin/eb-branch`)
+
+| Commit | What |
+|--------|------|
+| `573f87d`, `a1dfe19`, `617ac25` | One `whisper.log` line per remote dictation, a line for audio dropped with no Whisper service, a line for audio never finished. `617ac25` corrects `a1dfe19`: the phone's 8 s wait starts after the final chunk, so `ms` is its clock and `recv_ms` includes the speaking. |
+| `e231a02`, `ee4864f` | 60 s in-process cache for the APNs Keychain values; a read that raced a write cannot store its old answer. |
+| `25124b4`, `6532147` | APNs reason and status logged on every removal; `DeviceTokenNotForTopic` keeps the device; the decision is one tested function. |
+| `74c0d17` | Sidebar New terminal by bundle id; per-window AppleScript error numbers. |
+| `59c689f`, `d92d16c` | Polls send nothing to an app that is not running; a "not running" answer with iTerm2 windows still on screen is logged. |
+
+### Review points acted on and not
+
+- Acted on: not-running is its own outcome that touches nothing; the cache
+  expires and never stores an error; `hasKey` still reads the key; throttle
+  per device and reason; the Whisper timing rule; the push decision under
+  test; the contradiction line; the phone's wording.
+- Not acted on (see the wishlist's "Review follow-ups not done"): an exit for
+  a kept device, a test that pins the readers' call order, a test that
+  compiles the scripts, a measurement of `isFinishedLaunching` at login, the
+  probe running with no phone.
+- Claims in pushed commit messages that are wrong and cannot be amended:
+  `e231a02` says "under 6,000" reads a day (it is about 7,200); `59c689f`
+  gives a reason for `isFinishedLaunching` that nothing measured; `a1dfe19`
+  says the phone's wait starts when it starts sending (corrected by
+  `617ac25`).
+
+### Gate (once per snapshot)
+
+At `6532147`'s tree: harness 24 check-script assertions and 49 fake-mac
+checks, QuipMac 1439 tests, QuipiOS 1578 tests, all pass. Not run: QuipWindows
+(no change in this round), QuipLinux, QuipAndroid, Win32 UI tests.
+
+### Install state
+
+- Mac: `/Applications/Quip.app` is `6532147`, Developer ID, under launchd
+  since 2026-12-08 14:14:18 MST.
+- Seen live in the first minutes: Whisper model loaded; nine iTerm2 windows
+  read (their states reached `push.log`), so the running check and the changed
+  fetch script work; no `SESSION_FETCH` or `DROPPED` line; Terminal.app stayed
+  closed.
+- Not seen: any phone connection (the restart dropped it; nothing reconnected
+  in the first minutes), any push actually sent (every device skipped on
+  `selection_mismatch`), any dictation. So Q-95's reason and Q-96's line are
+  still unread, and the phone's Mac Permissions row is unchecked.
+- iPhone: `35997ff`, unchanged.
+- Stale builds: none.
