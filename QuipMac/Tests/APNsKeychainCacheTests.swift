@@ -163,6 +163,43 @@ final class APNsKeychainCacheTests: XCTestCase {
         XCTAssertEqual(APNsKeychainCache.hasKeyValue(), true, "a current answer is stored")
     }
 
+    // MARK: - generation is taken BEFORE the backing read
+    //
+    // The test above calls store...(readAt:) directly, so it cannot see a reader
+    // that takes the generation after its backing read. These drive the real
+    // readers with a write landing in the middle of the backing read.
+
+    func test_metadataReaderTakesGenerationBeforeItReads() {
+        APNsMetadataStore.bundleId = "com.example.old"
+        _ = APNsMetadataStore.bundleId            // one-time migration first
+        APNsKeychainCache.invalidateAll()
+        APNsMetadataStore.testDuringNextRead = { APNsMetadataStore.bundleId = "com.example.new" }
+        _ = APNsMetadataStore.bundleId            // read that the write interrupts
+        XCTAssertNil(APNsMetadataStore.testDuringNextRead, "hook must have fired")
+        XCTAssertNil(APNsKeychainCache.metadata("bundleId"), "stale answer must not be cached")
+        XCTAssertEqual(APNsMetadataStore.bundleId, "com.example.new")
+    }
+
+    func test_hasKeyReaderTakesGenerationBeforeItReads() {
+        APNsKeyStore.set(Data("pem".utf8), keyId: "KIDAAAAAAA")
+        APNsKeychainCache.invalidateAll()
+        APNsKeyStore.testDuringNextRead = { APNsKeyStore.clear() }
+        _ = APNsKeyStore.hasKey
+        XCTAssertNil(APNsKeyStore.testDuringNextRead, "hook must have fired")
+        XCTAssertNil(APNsKeychainCache.hasKeyValue(), "stale answer must not be cached")
+        XCTAssertFalse(APNsKeyStore.hasKey)
+    }
+
+    func test_keyIdLabelReaderTakesGenerationBeforeItReads() {
+        APNsKeyStore.set(Data("pem".utf8), keyId: "KIDOLDOLDO")
+        APNsKeychainCache.invalidateAll()
+        APNsKeyStore.testDuringNextRead = { APNsKeyStore.setKeyIdLabel("KIDNEWNEWN") }
+        _ = APNsKeyStore.keyIdLabel()
+        XCTAssertNil(APNsKeyStore.testDuringNextRead, "hook must have fired")
+        XCTAssertNil(APNsKeychainCache.keyIdLabel(), "stale answer must not be cached")
+        XCTAssertEqual(APNsKeyStore.keyIdLabel(), "KIDNEWNEWN")
+    }
+
     func test_wipeForTestsInvalidatesCaches() {
         APNsMetadataStore.bundleId = "com.example.x"
         APNsKeyStore.set(Data("pem".utf8))

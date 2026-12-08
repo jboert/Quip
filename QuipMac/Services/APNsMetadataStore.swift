@@ -234,6 +234,7 @@ enum APNsMetadataStore {
         APNsKeychainCache.now = { Date() }
         resetBackingReadCounts()
         testFailNextReads = 0
+        testDuringNextRead = nil
         let d = migrationDefaults
         for key in [legacyKeyIdDefault, legacyTeamIdDefault, legacyBundleIdDefault, migrationDoneKey] {
             d.removeObject(forKey: key)
@@ -247,6 +248,9 @@ enum APNsMetadataStore {
     nonisolated(unsafe) private static var backingReads = 0
     /// Tests only: the next N backing reads fail with an indefinite error.
     nonisolated(unsafe) static var testFailNextReads = 0
+    /// Tests only: runs once in the middle of the next backing read, after the
+    /// value is read and before it is returned (a write landing mid-read).
+    nonisolated(unsafe) static var testDuringNextRead: (() -> Void)?
     static var backingReadCount: Int { countLock.withLock { backingReads } }
     static func resetBackingReadCounts() { countLock.withLock { backingReads = 0 } }
 
@@ -263,7 +267,9 @@ enum APNsMetadataStore {
         countLock.withLock { backingReads += 1 }
         if useTestBacking {
             if testFailNextReads > 0 { testFailNextReads -= 1; return (nil, false) }
-            return (testBacking[account], true)
+            let snapshot = testBacking[account]
+            if let hook = testDuringNextRead { testDuringNextRead = nil; hook() }
+            return (snapshot, true)
         }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
