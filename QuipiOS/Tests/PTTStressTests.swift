@@ -421,4 +421,18 @@ final class PTTStressTests: XCTestCase {
         XCTAssertEqual(SpeechService.armAction(isArmed: true, running: false, pressInProgress: false), A.arm)
         XCTAssertEqual(SpeechService.armAction(isArmed: true, running: false, pressInProgress: true), A.leaveForPress)
     }
+
+    /// Disarmed for the background: no automatic re-arm (a configuration
+    /// change, a retry, a press ending) may turn the microphone on.
+    func testNothingArmsWhenTheMicrophoneIsNotWanted() {
+        for isArmed in [false, true] {
+            for running in [false, true] {
+                for press in [false, true] {
+                    XCTAssertEqual(SpeechService.armAction(wanted: false, isArmed: isArmed,
+                                                           running: running, pressInProgress: press),
+                                   .none, "armed=\(isArmed) running=\(running) press=\(press)")
+                }
+            }
+        }
+    }
 }

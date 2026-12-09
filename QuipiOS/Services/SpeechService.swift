@@ -226,7 +226,13 @@ final class SpeechService {
     /// and `isArmed` stayed true, so `arm()` returned at once and the next
     /// press found no pre-roll (2026-12-09: 3 of the 10 presses with
     /// `ptt preroll buffers=0` came mid-session, with no return to the app).
-    nonisolated static func armAction(isArmed: Bool, running: Bool, pressInProgress: Bool) -> ArmAction {
+    ///
+    /// `wanted`: the app asked for the microphone (`arm()`) and has not
+    /// disarmed it since (the background). Unwanted is always `.none`, so an
+    /// automatic re-arm cannot turn the microphone on in the background.
+    nonisolated static func armAction(wanted: Bool = true, isArmed: Bool, running: Bool,
+                                      pressInProgress: Bool) -> ArmAction {
+        guard wanted else { return .none }
         if isArmed && running { return .none }
         if isArmed && pressInProgress { return .leaveForPress }
         return .arm
@@ -652,6 +658,13 @@ private class AudioWorker: @unchecked Sendable {
     // every new recognition task can replay pre-roll and avoid first-word clip.
     private let ring = AudioRingBuffer(window: 0.5)
     private var isArmed = false
+    /// Whether the microphone is WANTED: set by `arm()`, cleared by
+    /// `disarm()`, on `queue`. The automatic re-arms (a configuration change,
+    /// a start retry, a press ending) only run while this is true, so none of
+    /// them can turn the microphone on after the app disarmed it for the
+    /// background. `armGeneration` drops a retry scheduled before a disarm.
+    private var wantsArmed = false
+    private var armGeneration = 0
     /// A remote press is forwarding audio (`startForwarding` until
     /// `stopForwarding`). Set on `queue`.
     private var isForwarding = false
@@ -683,14 +696,16 @@ private class AudioWorker: @unchecked Sendable {
     func arm() {
         refreshAnalyzerReadiness()
         queue.async { [self] in
+            self.wantsArmed = true
             self.armOnQueue(attempt: 0, reason: "arm")
         }
     }
 
     /// Call on `queue`. `attempt` counts engine start failures retried so
-    /// far; `reason` names the caller in `phone.log`.
+    /// far; `reason` names the caller in `phone.log`. Does nothing unless
+    /// `wantsArmed`.
     private func armOnQueue(attempt: Int, reason: String) {
-        switch SpeechService.armAction(isArmed: isArmed, running: audioEngine.isRunning,
+        switch SpeechService.armAction(wanted: wantsArmed, isArmed: isArmed, running: audioEngine.isRunning,
                                        pressInProgress: pressInProgress) {
         case .none:
             return
@@ -748,8 +763,11 @@ private class AudioWorker: @unchecked Sendable {
             PhoneLog.log("ptt arm failed: engine did not start reason=\(reason)"
                 + (retry ? " retry_in_ms=1000" : " giving-up"))
             if retry {
+                let generation = armGeneration
                 queue.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-                    self?.armOnQueue(attempt: attempt + 1, reason: reason)
+                    // A disarm since then cancels the retry.
+                    guard let self, self.armGeneration == generation else { return }
+                    self.armOnQueue(attempt: attempt + 1, reason: reason)
                 }
             }
         }
@@ -771,6 +789,10 @@ private class AudioWorker: @unchecked Sendable {
 
     func disarm() {
         queue.async { [self] in
+            // Before the `isArmed` guard: a disarm while an arm retry is
+            // pending (not armed yet) must still cancel it.
+            self.wantsArmed = false
+            self.armGeneration += 1
             guard self.isArmed else { return }
             // Cancel any in-flight recognition task — without this the
             // SFSpeechRecognitionTask can keep the mic alive past
