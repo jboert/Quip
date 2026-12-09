@@ -556,6 +556,9 @@ struct QuipApp: App {
                 // Probe every paired backend's socket on return; force-reconnect
                 // with reset backoff if the probe doesn't pong within 2s.
                 manager.resumeAll()
+                // Arming from willEnterForeground can fail before the app is
+                // active; try again now so the first press has its pre-roll.
+                volumeHandler.rearmIfMonitoring()
             }
         }
     }

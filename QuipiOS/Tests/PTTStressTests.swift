@@ -373,4 +373,37 @@ final class PTTStressTests: XCTestCase {
         let missing = URL(fileURLWithPath: "/tmp/nonexistent-\(UUID().uuidString).txt")
         XCTAssertEqual(DictationVocab.load(from: missing), [])
     }
+
+    // MARK: - Re-arm when the app becomes active
+
+    /// Not monitoring (no windows yet, or the app is in the background): the
+    /// microphone must not be turned on.
+    func testBecomingActiveDoesNotArmWhenPTTIsNotLive() {
+        let handler = HardwareButtonHandler()
+        var arms = 0
+        handler.onArm = { arms += 1 }
+        XCTAssertFalse(handler.isMonitoring)
+        handler.rearmIfMonitoring()
+        XCTAssertEqual(arms, 0)
+    }
+
+    /// Monitoring: becoming active asks for the microphone again, so an arm
+    /// that failed on the way back to the foreground is retried.
+    func testBecomingActiveArmsAgainWhenPTTIsLive() {
+        let handler = HardwareButtonHandler()
+        var arms = 0, disarms = 0
+        handler.onArm = { arms += 1 }
+        handler.onDisarm = { disarms += 1 }
+        handler.startMonitoring(windowCount: 2)
+        XCTAssertTrue(handler.isMonitoring)
+        let afterStart = arms
+        XCTAssertEqual(afterStart, 1, "startMonitoring arms once")
+        handler.rearmIfMonitoring()
+        XCTAssertEqual(arms, afterStart + 1)
+        handler.pauseMonitoring()           // the app went to the background
+        XCTAssertFalse(handler.isMonitoring)
+        handler.rearmIfMonitoring()
+        XCTAssertEqual(arms, afterStart + 1, "no arm while paused")
+        handler.stopMonitoring()
+    }
 }
