@@ -478,3 +478,47 @@ the reviewer, so the gate counts and harness numbers were not rechecked.
   still limits everything to 10 a second.
 - `cfcedd6` and `fe73e1b` have still not had a reviewer's read.
 
+## Addendum 10, 2026-12-09 UTC (confirmed live; the next tickets)
+
+The owner, after the model switch to Opus: "go to the next ticket that's
+logical for the next improvement and make sure you're doing all the testing
+and Bug fixes on the way improve the app".
+
+### Confirmed live
+
+The Mac rate-limit fix (`7e88516`, `0a503ba`) held on the owner's normal use:
+34 dictations from 02:21Z, 0 `purged`, 0 `rate limit:` lines, 0 unsent.
+26 had the full pre-roll; the 8 short ones all had `ptt preroll buffers=0`.
+
+### Commits
+
+- `faf9c1f` fix(ios): diagnostics for an empty pre-roll (`armed=`, `running=`,
+  `ring_total=`, `newest_age_ms=` on `ptt preroll`; `ptt armed/disarmed/arm
+  failed`; engine configuration-change log). No behaviour change.
+- `af52993` fix(ios): `RemoteChunkDelivery`: final chunk rescued onto the
+  phone's other connection when the press's own drops, else the press ends at
+  once from the captions; late send errors counted (`failed=`). 6 tests.
+- `978f218` fix(ios): `HardwareButtonHandler.rearmIfMonitoring()` on
+  `didBecomeActive`. Cause seen once: `ptt arm failed: engine did not start`
+  at 07:52:54Z on return to the app. 2 tests.
+
+### State
+
+- Gate: QuipiOS 1601 (1 skipped). Harness rerun on the simulator after
+  `af52993`: ten presses whole.
+- Phone = `978f218`, installed 08:02:56Z (it was not connected).
+- Mac = `23a4f8b` (unchanged).
+- One gate run reported a harness-suite failure once with both test suites
+  green; three reruns passed; which check failed is not known.
+- Another session works in `~/Projects/Quip-wt-win-ratelimit` (branch
+  `win-rate-limit`, `c84b947`, QuipWindows Q-103). Not touched.
+- Skepti Cal's resume on `faf9c1f`/`af52993` stopped on a usage limit; a
+  fresh reviewer was reading all three when this was written.
+
+### Open
+
+- Confirm from normal use: no `ptt preroll buffers=0` after returning to the
+  app, and how often `final=rerouted|lost` appears.
+- The rescue needs a second live connection to the same Mac; how often the
+  phone has one is not known.
+
