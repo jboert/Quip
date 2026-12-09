@@ -1126,14 +1126,19 @@ final class WebSocketClient {
 
     /// Serialize and send an audio chunk. Safe to call from any thread;
     /// uses the same URLSessionWebSocketTask.send path as other outbound messages.
-    func sendAudioChunk(_ msg: AudioChunkMessage) {
+    /// False when the chunk was dropped here: no socket at this moment, or
+    /// it could not be encoded. The caller counts these (`phone.log`
+    /// `unsent=`), because a dropped chunk is speech the Mac never hears.
+    @discardableResult
+    func sendAudioChunk(_ msg: AudioChunkMessage) -> Bool {
         guard let data = MessageCoder.encode(msg),
-              let task = webSocketTask else { return }
+              let task = webSocketTask else { return false }
         task.send(.data(data)) { err in
             if let err {
                 NSLog("[WebSocketClient] audio chunk send failed: %@", err.localizedDescription)
             }
         }
+        return true
     }
 
     // MARK: - Private

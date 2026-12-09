@@ -114,9 +114,30 @@ final class RemoteDictationLedgerTests: XCTestCase {
 
     // MARK: - what is typed, and the log line
 
-    func testTheMacTextWinsWhenThereIsAny() {
-        XCTAssertEqual(RemoteDictationOutcome.choose(macText: "from the Mac", captions: "from the phone"),
-                       .init(raw: "from the Mac", usedWhisper: true))
+    func testTheMacTextWinsWhenThePhoneHeardAboutTheSame() {
+        XCTAssertEqual(RemoteDictationOutcome.choose(macText: "from the Mac.", captions: "from the Mac"),
+                       .init(raw: "from the Mac.", usedWhisper: true))
+        // The measured agreeing pairs: captions one shorter than the Mac's text.
+        for (mac, phone) in [(25, 24), (49, 48)] {
+            let choice = RemoteDictationOutcome.choose(macText: String(repeating: "m", count: mac),
+                                                       captions: String(repeating: "p", count: phone))
+            XCTAssertTrue(choice.usedWhisper, "\(mac)/\(phone)")
+        }
+        // Up to four longer is still the Mac's (numbers spelled out, a filler word).
+        XCTAssertTrue(RemoteDictationOutcome.choose(macText: "abcdef", captions: "abcdefghij").usedWhisper)
+    }
+
+    /// The measured clipped pairs: the Mac missed the start of the press.
+    func testCaptionsWinWhenThePhoneClearlyHeardMore() {
+        for (mac, phone) in [(34, 41), (36, 44), (27, 41), (1, 16)] {
+            let captions = String(repeating: "p", count: phone)
+            let choice = RemoteDictationOutcome.choose(macText: String(repeating: "m", count: mac),
+                                                       captions: captions)
+            XCTAssertEqual(choice, .init(raw: captions, usedWhisper: false, why: "mac-shorter"), "\(mac)/\(phone)")
+        }
+        XCTAssertEqual(RemoteDictationOutcome.clippedMargin, 5)
+        XCTAssertFalse(RemoteDictationOutcome.choose(macText: "abcde", captions: "abcdefghij").usedWhisper,
+                       "exactly the margin goes to the captions")
     }
 
     func testCaptionsStandInForAnEmptyMacText() {
@@ -126,14 +147,16 @@ final class RemoteDictationLedgerTests: XCTestCase {
                        .init(raw: "", usedWhisper: false))
     }
 
-    func testTheLogLineCarriesLengthsOnly() {
+    func testTheLogLineCarriesLengthsAndCountsOnly() {
         XCTAssertEqual(
-            RemoteDictationOutcome.logLine(whisperChars: 40, captionChars: 38, usedWhisper: true,
-                                           finalChars: 40, late: false),
-            "ptt stop path=remote whisper_chars=40 caption_chars=38 used=whisper chars=40")
+            RemoteDictationOutcome.logLine(whisperChars: 40, captionChars: 38,
+                                           choice: .init(raw: "x", usedWhisper: true),
+                                           finalChars: 40, sent: 36, unsent: 0, late: false),
+            "ptt stop path=remote whisper_chars=40 caption_chars=38 used=whisper chars=40 sent=36 unsent=0")
         XCTAssertEqual(
-            RemoteDictationOutcome.logLine(whisperChars: 0, captionChars: 19, usedWhisper: false,
-                                           finalChars: 19, late: true),
-            "ptt stop path=remote whisper_chars=0 caption_chars=19 used=captions chars=19 late=1")
+            RemoteDictationOutcome.logLine(whisperChars: 27, captionChars: 41,
+                                           choice: .init(raw: "x", usedWhisper: false, why: "mac-shorter"),
+                                           finalChars: 41, sent: 29, unsent: 3, late: true),
+            "ptt stop path=remote whisper_chars=27 caption_chars=41 used=captions chars=41 sent=29 unsent=3 why=mac-shorter late=1")
     }
 }

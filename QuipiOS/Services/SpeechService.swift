@@ -91,6 +91,8 @@ final class SpeechService {
     /// Released remote presses waiting for the Mac, each with its own
     /// completion: a new press must not lose the one before it.
     @ObservationIgnored private let remoteLedger = RemoteDictationLedger()
+    /// Chunk send counts for the remote press being recorded.
+    @ObservationIgnored private var remoteChunkCount = RemoteChunkCount()
     /// Resolver closure — returns the *current* active WebSocketClient at the
     /// moment of each PTT press. Replaces a prior `weak var webSocket` that
     /// got nilled when its initial target (a placeholder created before
@@ -271,8 +273,12 @@ final class SpeechService {
                 isRecording = false
                 return false
             }
+            let chunkCount = RemoteChunkCount()
+            remoteChunkCount = chunkCount
             let sender = WhisperAudioSender(sessionId: sessionToken) { chunk in
-                Task { @MainActor in ws.sendAudioChunk(chunk) }
+                Task { @MainActor in
+                    if ws.sendAudioChunk(chunk) { chunkCount.sent += 1 } else { chunkCount.unsent += 1 }
+                }
             }
             let session = RemoteSpeechSession(sessionId: sessionToken, sender: sender)
             remoteSession = session
@@ -315,17 +321,17 @@ final class SpeechService {
             completion?(transcribedText)
             return transcribedText
         }
-        pendingStopCompletion = completion
-
         if let session = remoteSession {
             NSLog("[Quip][PTT] stopRecording taking REMOTE path")
             let sessionToken = session.sessionId
+            let chunkCount = remoteChunkCount
             // The press leaves the shared slots here and resolves through the
             // ledger with its OWN completion. Before, a press that began while
             // the Mac was still transcribing this one replaced the session and
             // the token, and this dictation was dropped without a log line.
+            // `pendingStopCompletion` is not touched: it may still hold the
+            // completion of a LOCAL press whose trailing flush has not fired.
             remoteSession = nil
-            pendingStopCompletion = nil
             remoteLedger.release(session) { [weak self] text, captions in
                 NSLog("[Quip][PTT] remote session.stop fired textLen=%d", text.count)
                 // Remote Whisper has NO contextualStrings biasing, so this is
@@ -346,7 +352,8 @@ final class SpeechService {
                 // the phone's captions stood in.
                 PhoneLog.log(RemoteDictationOutcome.logLine(
                     whisperChars: text.count, captionChars: captions.count,
-                    usedWhisper: choice.usedWhisper, finalChars: corrected.count,
+                    choice: choice, finalChars: corrected.count,
+                    sent: chunkCount.sent, unsent: chunkCount.unsent,
                     late: !isCurrent))
                 if let self, isCurrent {
                     self.transcribedText = corrected
@@ -361,6 +368,7 @@ final class SpeechService {
             worker.stopForwarding()
         } else {
             NSLog("[Quip][PTT] stopRecording taking LOCAL path")
+            pendingStopCompletion = completion
             worker.stop()
             isRecording = false
             // Safety net: if the worker's trailing-flush never delivers a finished
@@ -1007,9 +1015,16 @@ private class AudioWorker: @unchecked Sendable {
             // tap-swap latency, which is why remote transcripts started
             // mid-sentence ("Voice to Texting that well.").
             let now = Date()
-            for entry in self.ring.entries(relativeTo: now) {
+            let preRoll = self.ring.entries(relativeTo: now)
+            var preRollFrames = 0
+            for entry in preRoll {
                 onBuffer(entry.buffer)
+                preRollFrames += Int(entry.buffer.frameLength)
             }
+            // How much audio from before the press went to the Mac. When the
+            // Mac's text is missing the first word, this says whether the
+            // pre-roll was there to send.
+            PhoneLog.log("ptt preroll buffers=\(preRoll.count) ms=\(Int(Double(preRollFrames) / format.sampleRate * 1000))")
             if let onCaption {
                 self.beginCaptionTask(onCaption: onCaption)
             }

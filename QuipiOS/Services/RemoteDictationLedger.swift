@@ -74,26 +74,63 @@ enum RemoteDictationOutcome {
     struct Choice: Equatable {
         let raw: String
         let usedWhisper: Bool
+        /// Why the captions were used although the Mac sent text; nil otherwise.
+        var why: String? = nil
     }
 
-    /// The Mac's text when it sent any; otherwise the phone's own captions.
-    /// An empty Mac text is a timeout, an error, or a transcript the Mac
-    /// withheld (silence), and the captions stand in. If nobody spoke the
-    /// captions are empty too and nothing is typed.
+    /// The phone's captions being this many characters longer than the Mac's
+    /// text means the Mac did not get all of the speech.
+    ///
+    /// Measured 2026-12-09 on the first dictations logged with both lengths:
+    /// when the two agree the captions are ONE SHORTER than the Mac's text
+    /// (24 against 25, 48 against 49: Whisper adds the full stop). When the
+    /// Mac missed the start of the press they were 7, 8, 14 and 16 longer
+    /// (41/34, 44/36, 41/27, and 16 against a lone "."). 5 sits between.
+    static let clippedMargin = 5
+
+    /// The Mac's text, unless it sent none or it clearly heard less than the
+    /// phone did.
+    ///
+    /// - Empty Mac text is a timeout, an error, or a transcript the Mac
+    ///   withheld (silence): the captions stand in. If nobody spoke the
+    ///   captions are empty too and nothing is typed.
+    /// - Captions longer than the Mac's text by `clippedMargin` or more: the
+    ///   Mac's audio was cut short (seen at the start of a press), and a
+    ///   complete sentence from the phone's recognizer beats a clipped one
+    ///   from Whisper. The cost is Whisper's spelling for that dictation, and
+    ///   for one where the captions are longer only because they spell out
+    ///   numbers. Either way it is what was typed before the Mac's Whisper
+    ///   worked at all.
     static func choose(macText: String, captions: String) -> Choice {
-        macText.isEmpty ? Choice(raw: captions, usedWhisper: false)
-                        : Choice(raw: macText, usedWhisper: true)
+        if macText.isEmpty {
+            return Choice(raw: captions, usedWhisper: false)
+        }
+        if captions.count - macText.count >= clippedMargin {
+            return Choice(raw: captions, usedWhisper: false, why: "mac-shorter")
+        }
+        return Choice(raw: macText, usedWhisper: true)
     }
 
-    /// Lengths only, never the words. `caption_chars` is what the phone's own
-    /// recognizer had for the same press: far above `whisper_chars` means the
-    /// Mac got less audio than the phone heard; `caption_chars=0` beside a
-    /// non-empty `whisper_chars` is the Mac hearing words the phone did not.
-    /// `late=1`: a newer press had already begun when this one resolved.
-    static func logLine(whisperChars: Int, captionChars: Int, usedWhisper: Bool,
-                        finalChars: Int, late: Bool) -> String {
+    /// Lengths and counts only, never the words. `caption_chars` is what the
+    /// phone's own recognizer had for the same press. `sent`/`unsent` count
+    /// this press's audio chunks: handed to the socket, or dropped because
+    /// the client had no socket at that moment; compare `sent` with `chunks=`
+    /// on the Mac's `transcribe` line. `why=mac-shorter`: the Mac sent text
+    /// but the captions were clearly longer, so they were used. `late=1`: a
+    /// newer press had already begun when this one resolved.
+    static func logLine(whisperChars: Int, captionChars: Int, choice: Choice,
+                        finalChars: Int, sent: Int, unsent: Int, late: Bool) -> String {
         "ptt stop path=remote whisper_chars=\(whisperChars) caption_chars=\(captionChars)"
-            + " used=\(usedWhisper ? "whisper" : "captions") chars=\(finalChars)"
+            + " used=\(choice.usedWhisper ? "whisper" : "captions") chars=\(finalChars)"
+            + " sent=\(sent) unsent=\(unsent)"
+            + (choice.why.map { " why=\($0)" } ?? "")
             + (late ? " late=1" : "")
     }
+}
+
+/// How many of one press's audio chunks reached the socket.
+@MainActor
+final class RemoteChunkCount {
+    var sent = 0
+    var unsent = 0
 }
