@@ -109,4 +109,43 @@ final class PushRegisteredDeviceStoreTests: XCTestCase {
         XCTAssertTrue(second.devices.contains(where: { $0.token == token }),
                       "Second instance should load persisted devices from UserDefaults")
     }
+
+    // MARK: - Stale registrations (board Q-95 follow-ups)
+
+    private func device(_ token: String, daysAgo: Double, now: Date) -> RegisteredPushDevice {
+        RegisteredPushDevice(token: token, environment: "development",
+                             registeredAt: now.addingTimeInterval(-daysAgo * 86_400))
+    }
+
+    func test_staleDevices_areThoseNotRefreshedForThirtyDays() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let devices = [device("FRESH", daysAgo: 0, now: now),
+                       device("MONTH", daysAgo: 29.9, now: now),
+                       device("OLD", daysAgo: 35.5, now: now)]
+        let stale = PushNotificationService.staleDevices(devices, now: now)
+        XCTAssertEqual(stale.map(\.token), ["OLD"])
+        XCTAssertEqual(stale.first?.days, 35)
+    }
+
+    func test_prune_dropsStaleRowsAndTheirPreferences_andKeepsFreshOnes() throws {
+        let now = Date()
+        let rows = [device("OLDTOKEN", daysAgo: 40, now: now),
+                    device("NEWTOKEN", daysAgo: 1, now: now)]
+        defaults.set(try JSONEncoder().encode(rows), forKey: "registeredPushDevices")
+        // Loading prunes.
+        let svc = PushNotificationService(defaults: defaults)
+        XCTAssertEqual(svc.devices.map(\.token), ["NEWTOKEN"])
+        // And the drop is persisted.
+        let reloaded = PushNotificationService(defaults: defaults)
+        XCTAssertEqual(reloaded.devices.map(\.token), ["NEWTOKEN"])
+    }
+
+    func test_reRegistering_refreshesTheAge_soAnActivePhoneIsNeverPruned() {
+        let svc = PushNotificationService(defaults: defaults)
+        svc.registerDevice(token: "ACTIVE", environment: "development")
+        svc.pruneStaleDevices(now: Date().addingTimeInterval(29 * 86_400))
+        XCTAssertEqual(svc.devices.map(\.token), ["ACTIVE"])
+        svc.pruneStaleDevices(now: Date().addingTimeInterval(31 * 86_400))
+        XCTAssertTrue(svc.devices.isEmpty)
+    }
 }

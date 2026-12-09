@@ -212,6 +212,38 @@ final class PushNotificationService {
         self.defaults = defaults
         loadDevices()
         loadPreferences()
+        pruneStaleDevices()
+    }
+
+    /// A registration not refreshed for this long is dropped.
+    ///
+    /// Why. The phone registers its token every time Quip starts (977 times
+    /// for one token from 2026-11-04 to 2026-12-08), so a row older than this
+    /// is a phone that has not run Quip in a month, or an install that is
+    /// gone. The Mac kept every such row forever: 19 registered on
+    /// 2026-12-08, 17 of them stale, and one (`80D4075B`, not refreshed in
+    /// five weeks) still accepted by APNs, so each event could be pushed to
+    /// the same phone twice (board Q-95 follow-ups). A phone that comes back
+    /// registers again when Quip starts, so dropping a row loses nothing.
+    nonisolated static let staleAfter: TimeInterval = 30 * 24 * 60 * 60
+
+    /// The devices to drop, with their age in whole days.
+    nonisolated static func staleDevices(_ devices: [RegisteredPushDevice], now: Date,
+                                         staleAfter: TimeInterval = PushNotificationService.staleAfter)
+        -> [(token: String, days: Int)] {
+        devices.compactMap { device in
+            let age = now.timeIntervalSince(device.registeredAt)
+            guard age > staleAfter else { return nil }
+            return (device.token, Int(age / 86_400))
+        }
+    }
+
+    /// Runs at load and before every push. Each drop is one
+    /// `removed device (prefix=…) reason=stale days=N` line in `push.log`.
+    func pruneStaleDevices(now: Date = Date()) {
+        for stale in Self.staleDevices(devices, now: now) {
+            removeDevice(token: stale.token, reason: "stale days=\(stale.days)")
+        }
     }
 
     /// The APNs metadata fields that are empty, in a fixed order. Named in the
@@ -626,6 +658,7 @@ final class PushNotificationService {
             return
         }
 
+        pruneStaleDevices()
         let devicesSnapshot = devices
         let prefsSnapshot = preferences
         let now = Date()
@@ -853,6 +886,7 @@ final class PushNotificationService {
         }
 
         let threadId = "quip.\(WebSocketServer.deviceID())"
+        pruneStaleDevices()
         let devicesSnapshot = devices
         let prefsSnapshot = preferences
         let allIds = waits.map(\.windowId).joined(separator: ",")
