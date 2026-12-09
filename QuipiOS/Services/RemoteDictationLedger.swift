@@ -115,22 +115,100 @@ enum RemoteDictationOutcome {
     /// phone's own recognizer had for the same press. `sent`/`unsent` count
     /// this press's audio chunks: handed to the socket, or dropped because
     /// the client had no socket at that moment; compare `sent` with `chunks=`
-    /// on the Mac's `transcribe` line. `why=mac-shorter`: the Mac sent text
-    /// but the captions were clearly longer, so they were used. `late=1`: a
-    /// newer press had already begun when this one resolved.
+    /// on the Mac's `transcribe` line. `failed=N` (only when N > 0): chunks
+    /// counted in `sent` whose send failed afterwards, so they never left.
+    /// `final=rerouted`: the final chunk could not go on the press's own
+    /// connection and went on the phone's other live one; `final=lost`: it
+    /// could go on neither, so the press resolved at once from the captions
+    /// instead of waiting 8 s. `why=mac-shorter`: the Mac sent text but the
+    /// captions were clearly longer, so they were used. `late=1`: a newer
+    /// press had already begun when this one resolved.
     static func logLine(whisperChars: Int, captionChars: Int, choice: Choice,
-                        finalChars: Int, sent: Int, unsent: Int, late: Bool) -> String {
+                        finalChars: Int, sent: Int, unsent: Int, late: Bool,
+                        failed: Int = 0, final: RemoteChunkCount.Final = .sent) -> String {
         "ptt stop path=remote whisper_chars=\(whisperChars) caption_chars=\(captionChars)"
             + " used=\(choice.usedWhisper ? "whisper" : "captions") chars=\(finalChars)"
             + " sent=\(sent) unsent=\(unsent)"
+            + (failed > 0 ? " failed=\(failed)" : "")
+            + (final == .sent ? "" : " final=\(final.rawValue)")
             + (choice.why.map { " why=\($0)" } ?? "")
             + (late ? " late=1" : "")
     }
 }
 
-/// How many of one press's audio chunks reached the socket.
+/// How many of one press's audio chunks reached the socket, and what became
+/// of its final chunk.
 @MainActor
 final class RemoteChunkCount {
+    enum Final: String { case sent, rerouted, lost }
     var sent = 0
     var unsent = 0
+    /// Handed to the socket, then failed (counted in `sent` as well).
+    var failed = 0
+    var final: Final = .sent
+}
+
+/// Sends one press's audio chunks, and keeps a dead connection from costing
+/// the press its final chunk.
+///
+/// Why. The Mac transcribes a press only when its final chunk arrives
+/// (`isFinal`). The phone sends a press on the connection it began on, and
+/// that connection can go away mid-press: the socket reset, or the Mac closed
+/// it in favour of the phone's other connection to it (`dedup: dropping older
+/// connection`). Then the final chunk was lost, the Mac purged the audio 30 s
+/// later (`purged … reason=no-final-chunk`), and the phone waited its full
+/// 8 s before typing its captions (board Q-101: 2 of 5 purges on 2026-12-08).
+///
+/// What. The Mac joins a press's chunks by session id, whatever connection
+/// they come on. So a final chunk that cannot go on the press's own
+/// connection, or fails after it was handed over, is sent on the phone's
+/// current connection to that Mac if that is a different, connected one. The
+/// Mac then transcribes what it got, and `RemoteDictationOutcome.choose`
+/// still prefers the captions if that text is clearly shorter. With no other
+/// connection the press is resolved at once (`finalLost`), from the captions.
+/// Chunks before the final one are not resent: the Mac would append them
+/// twice.
+@MainActor
+enum RemoteChunkDelivery {
+    static func send(_ chunk: AudioChunkMessage,
+                     primary: WebSocketClient,
+                     alternate: @escaping @MainActor () -> WebSocketClient?,
+                     count: RemoteChunkCount,
+                     finalLost: @escaping @MainActor () -> Void) {
+        let onSendError: @Sendable () -> Void = {
+            Task { @MainActor in
+                count.failed += 1
+                if chunk.isFinal {
+                    rescueFinal(chunk, primary: primary, alternate: alternate,
+                                count: count, finalLost: finalLost)
+                }
+            }
+        }
+        if primary.sendAudioChunk(chunk, onSendError: onSendError) {
+            count.sent += 1
+            return
+        }
+        count.unsent += 1
+        if chunk.isFinal {
+            rescueFinal(chunk, primary: primary, alternate: alternate,
+                        count: count, finalLost: finalLost)
+        }
+    }
+
+    /// A failure of the rerouted send itself is not chased further: the
+    /// press's 8 s timeout still ends it.
+    private static func rescueFinal(_ chunk: AudioChunkMessage,
+                                    primary: WebSocketClient,
+                                    alternate: @MainActor () -> WebSocketClient?,
+                                    count: RemoteChunkCount,
+                                    finalLost: @MainActor () -> Void) {
+        guard count.final == .sent else { return }
+        if let other = alternate(), other !== primary, other.isConnected,
+           other.sendAudioChunk(chunk) {
+            count.final = .rerouted
+            return
+        }
+        count.final = .lost
+        finalLost()
+    }
 }

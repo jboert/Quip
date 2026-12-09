@@ -285,9 +285,19 @@ final class SpeechService {
             }
             let chunkCount = RemoteChunkCount()
             remoteChunkCount = chunkCount
-            let sender = WhisperAudioSender(sessionId: sessionToken) { chunk in
+            // `RemoteChunkDelivery`: the final chunk is rescued onto the
+            // phone's current connection when this press's own one is gone,
+            // and with none the press resolves now instead of in 8 s.
+            let sender = WhisperAudioSender(sessionId: sessionToken) { [weak self] chunk in
                 Task { @MainActor in
-                    if ws.sendAudioChunk(chunk) { chunkCount.sent += 1 } else { chunkCount.unsent += 1 }
+                    RemoteChunkDelivery.send(
+                        chunk, primary: ws,
+                        alternate: { [weak self] in self?.webSocket },
+                        count: chunkCount,
+                        finalLost: { [weak self] in
+                            _ = self?.remoteLedger.route(sessionId: sessionToken, text: "",
+                                                         error: "final-chunk-not-sent")
+                        })
                 }
             }
             let session = RemoteSpeechSession(sessionId: sessionToken, sender: sender)
@@ -364,7 +374,7 @@ final class SpeechService {
                     whisperChars: text.count, captionChars: captions.count,
                     choice: choice, finalChars: corrected.count,
                     sent: chunkCount.sent, unsent: chunkCount.unsent,
-                    late: !isCurrent))
+                    late: !isCurrent, failed: chunkCount.failed, final: chunkCount.final))
                 if let self, isCurrent {
                     self.transcribedText = corrected
                     self.activeSessionToken = nil

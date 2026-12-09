@@ -78,7 +78,8 @@ final class PTTRapidPressHarnessTests: XCTestCase {
                     windowCount = 1
                 } else {
                     windowCount += 1
-                    if windowCount > 10 { droppedByLimit += 1; return }
+                    // The phone did send it; the stand-in Mac threw it away.
+                    if windowCount > 10 { droppedByLimit += 1; return true }
                 }
             }
             let index: Int
@@ -86,7 +87,7 @@ final class PTTRapidPressHarnessTests: XCTestCase {
                 index = known
             } else {
                 // A new session belongs to the newest press that has none yet.
-                guard let free = presses.indices.last(where: { presses[$0].sessionId == nil }) else { return }
+                guard let free = presses.indices.last(where: { presses[$0].sessionId == nil }) else { return true }
                 presses[free].sessionId = msg.sessionId
                 bySession[msg.sessionId] = free
                 index = free
@@ -108,6 +109,7 @@ final class PTTRapidPressHarnessTests: XCTestCase {
                     client.onTranscriptResult?(sid, "mac text \(index)", nil)
                 }
             }
+            return true
         }
         speech.attachWebSocket(client)
         speech.arm()
