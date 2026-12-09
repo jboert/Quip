@@ -549,3 +549,16 @@ State: phone = `7b73c2f` (08:18:26Z); Mac = `23a4f8b`; QuipiOS 1602 tests
 tested on a device: an engine that fails or stops (the simulator's never
 does).
 
+## Addendum 12, 2026-12-09 UTC (Q-95 follow-up: stale push registrations)
+
+With the phone idle and the dictation fixes waiting on live use, the next
+ticket was Q-95's follow-ups. `44ffc02` drops push registrations not refreshed
+for 30 days (the phone re-registers at every launch), at load and before each
+push. Mac installed 08:58Z: 18 of 19 rows dropped (135 to 217 days old,
+including `80D4075B`, which APNs still accepted, so a push could reach the
+phone twice); only `4294A09D` remains. Backup of the old list (tokens and
+their preferences, mode 600):
+`~/Library/Application Support/Quip/backups/push-devices-2026-12-09-before-prune.plist`.
+QuipMac 1494 tests (1 skipped). Not reviewed by an independent reader yet.
+Still owed by the owner: whether the lock-screen banner arrives.
+
