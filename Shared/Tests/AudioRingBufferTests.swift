@@ -40,4 +40,28 @@ final class AudioRingBufferTests: XCTestCase {
         ring.clear()
         XCTAssertTrue(ring.entries(relativeTo: Date()).isEmpty)
     }
+
+    /// The microphone tap appends from the audio thread while the speech
+    /// worker reads and clears from its own queue. Without the lock this is a
+    /// data race on the storage array (it crashes, or returns garbage, some of
+    /// the time); with it, every read is a consistent snapshot.
+    func testConcurrentAppendReadAndClearAreSafe() {
+        let ring = AudioRingBuffer(window: 0.5)
+        let buffer = makeBuffer()
+        let base = Date()
+        DispatchQueue.concurrentPerform(iterations: 8) { worker in
+            for step in 0..<3_000 {
+                let at = base.addingTimeInterval(Double(step) * 0.001)
+                switch (worker + step) % 4 {
+                case 0, 1: ring.append(buffer: buffer, at: at)
+                case 2:
+                    let kept = ring.entries(relativeTo: at)
+                    XCTAssertLessThanOrEqual(kept.count, 8 * 3_000)
+                default: ring.clear()
+                }
+            }
+        }
+        ring.clear()
+        XCTAssertTrue(ring.entries(relativeTo: base).isEmpty)
+    }
 }
