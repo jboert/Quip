@@ -8,17 +8,22 @@ import Foundation
 /// and a message over it was dropped with no log line. Remote dictation sends
 /// its audio as 100 ms chunks: 10 a second for as long as the button is held,
 /// plus the half second of pre-roll as a burst of 5 at the press, plus the
-/// `stt_state`, `phone_log` and heartbeat messages around it. So every
-/// dictation lost audio, most of it in the first second (the Mac's text was
-/// missing the first words: 27 characters where the phone heard 41), and
-/// sometimes the chunk dropped was the final one, which left the Mac holding
-/// audio it never transcribed (`purged … reason=no-final-chunk`) and the
-/// phone waiting 8 s.
+/// `stt_state`, `phone_log` and heartbeat messages around it. That does not
+/// fit in 10.
 ///
-/// Audio gets its own budget, large enough for back-to-back presses. The
-/// budget for everything else is unchanged. A drop is reported once per
-/// window through `Verdict.dropFirstInWindow`, so it can be logged without
-/// one line per dropped message.
+/// What is measured and what is not. All 20 dictations in `whisper.log`
+/// between the Mac build of 2026-12-08T22:52Z and this change received 0.3 to
+/// 1.0 s less audio than a simulator run with no limit delivers for the same
+/// press length; with the old limit applied the simulator run loses audio the
+/// same way (`PTTRapidPressHarnessTests`). So this limit is the LIKELY cause of
+/// the Mac's text missing words (27 characters where the phone heard 41) and
+/// of some `purged … reason=no-final-chunk` lines. It was never observed on
+/// the live Mac, because the drops were not logged, and at least two purges
+/// were a different fault (the socket was lost mid-press).
+///
+/// Audio gets its own budget, large enough for back-to-back presses. Drops
+/// are reported through `Verdict.dropReport` so they can be logged, at most
+/// `maxReportedDropsPerWindow` a second for each budget.
 struct InboundRateLimiter {
 
     enum Kind: Equatable {
@@ -28,15 +33,24 @@ struct InboundRateLimiter {
 
     enum Verdict: Equatable {
         case allow
-        /// Over the budget; the first drop of this kind in this window.
-        case dropFirstInWindow
-        /// Over the budget; a drop in this window was already reported.
+        /// Over the budget, and one of the first few drops of this window:
+        /// worth a log line.
+        case dropReport
+        /// Over the budget; this window has already reported its share.
         case drop
 
         var isAllowed: Bool { self == .allow }
     }
 
-    static let maxMessagesPerSecond = 10
+    /// Everything that is not audio. 10 until 2026-12-09; 20 because the
+    /// messages a dictation needs outside its audio (`stt_state`, `send_text`,
+    /// `phone_log`, heartbeat acks, the next press's `stt_state`) come to about
+    /// 8 at a rapid-press boundary by reading the phone's code, and a dropped
+    /// `send_text` is a dictation that is never typed. Not measured.
+    static let maxMessagesPerSecond = 20
+    /// Log lines a second for each budget: enough to name `send_text` when it
+    /// is dropped right after `stt_state`, too few to flood the log.
+    static let maxReportedDropsPerWindow = 3
     /// 10 a second while speaking, a burst of 5 at each press, and a second
     /// press can begin while the one before is still sending its tail. 60 is
     /// several times the most a real dictation produces and still bounds a
@@ -46,25 +60,37 @@ struct InboundRateLimiter {
     private struct Window {
         var start = Date.distantPast
         var count = 0
-        var reportedDrop = false
+        var reportedDrops = 0
 
         mutating func admit(limit: Int, now: Date) -> Verdict {
-            if now.timeIntervalSince(start) >= 1.0 {
+            let elapsed = now.timeIntervalSince(start)
+            // `elapsed < 0`: the wall clock was set back. Without this the
+            // window would stay shut until the clock caught up again.
+            if elapsed >= 1.0 || elapsed < 0 {
                 start = now
                 count = 1
-                reportedDrop = false
+                reportedDrops = 0
                 return .allow
             }
             count += 1
             if count <= limit { return .allow }
-            if reportedDrop { return .drop }
-            reportedDrop = true
-            return .dropFirstInWindow
+            if reportedDrops >= InboundRateLimiter.maxReportedDropsPerWindow { return .drop }
+            reportedDrops += 1
+            return .dropReport
         }
     }
 
     private var audio = Window()
     private var other = Window()
+
+    /// A message type as it may be written to a log. The type comes from the
+    /// peer, so it is cut to 40 characters and to the characters real types
+    /// use; anything else (spaces, quotes, line breaks) becomes `?`.
+    static func logSafe(type: String?) -> String {
+        guard let type, !type.isEmpty else { return "unknown" }
+        let allowed = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+        return String(type.prefix(40).map { allowed.contains($0) ? $0 : "?" })
+    }
 
     static func kind(ofMessageType type: String?) -> Kind {
         type == "audio_chunk" ? .audioChunk : .other

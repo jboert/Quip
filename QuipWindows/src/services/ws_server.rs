@@ -23,13 +23,14 @@
 //!    order (then `frontmost_changed` when the foreground is tracked).
 //! 5. Unknown types and bad JSON are logged and ignored; a frame over
 //!    `MAX_MESSAGE_BYTES` is dropped and logged. None closes the socket.
-//! 6. Every frame except `auth` counts against `RateLimit` (the Mac's
-//!    `ClientConnection.allowMessage`: 10 per second per client); the rest of
-//!    the second's frames are dropped, logged once per window with the first
-//!    dropped type. Like the Mac, nothing else is exempt: a phone burst of
-//!    more than 10 frames in a second loses its tail on both hosts. (The Mac
-//!    also counts pre-auth frames, from a window opened at connect; this
-//!    counts only after auth, which never drops more than the Mac would.)
+//! 6. Every frame except `auth` counts against `RateLimit` (what the Mac's
+//!    limit was until 2026-12-09: 10 per second per client. The Mac's
+//!    `InboundRateLimiter` now allows 20, and 60 for `audio_chunk`; this host
+//!    has not followed); the rest of the second's frames are dropped, logged
+//!    once per window with the first dropped type. Nothing else is exempt: a
+//!    phone burst of more than 10 frames in a second loses its tail here.
+//!    (The Mac also counts pre-auth frames, from a window opened at connect;
+//!    this counts only after auth.)
 //!
 //! Each connection has a reader (this task, messages handled in order, so a
 //! `send_text` followed by `press_return` cannot overtake each other) and a
@@ -61,10 +62,11 @@ pub const LISTEN_PORT: u16 = 8765;
 pub const PRE_HANDSHAKE_DEADLINE: Duration = Duration::from_secs(10);
 /// A send that takes longer than this means the phone is gone.
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
-/// `ClientConnection.maxMessagesPerSecond`.
+/// The Mac's limit until 2026-12-09 (its `InboundRateLimiter` now has two
+/// budgets, 20 and 60 for dictation audio).
 pub const MAX_MESSAGES_PER_SECOND: u32 = 10;
 
-/// `ClientConnection.allowMessage`: a fixed one-second window that starts at
+/// The Mac's `InboundRateLimiter` window rule: a fixed one-second window that starts at
 /// the first message after the previous window ended. `now` is the host's
 /// monotonic clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

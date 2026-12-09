@@ -54,18 +54,49 @@ final class InboundRateLimiterTests: XCTestCase {
         for _ in 0..<InboundRateLimiter.maxMessagesPerSecond {
             XCTAssertTrue(limiter.admit(.other, now: t0).isAllowed)
         }
-        XCTAssertFalse(limiter.admit(.other, now: t0).isAllowed, "the 11th other message in a second")
+        XCTAssertFalse(limiter.admit(.other, now: t0).isAllowed, "one more than the budget for other messages")
         XCTAssertTrue(limiter.admit(.audioChunk, now: t0).isAllowed, "audio still has room")
     }
 
-    func testOtherMessagesAreStillLimitedToTenASecondAndTheFirstDropIsFlagged() {
+    func testOtherMessagesAreLimitedAndOnlyTheFirstFewDropsOfAWindowAreReported() {
         var limiter = InboundRateLimiter()
         var verdicts: [InboundRateLimiter.Verdict] = []
-        for _ in 0..<13 { verdicts.append(limiter.admit(.other, now: t0.addingTimeInterval(0.5))) }
-        XCTAssertEqual(verdicts.filter(\.isAllowed).count, 10)
-        XCTAssertEqual(Array(verdicts.suffix(3)), [.dropFirstInWindow, .drop, .drop])
-        // A new window allows again, and flags its own first drop again.
+        let limit = InboundRateLimiter.maxMessagesPerSecond
+        for _ in 0..<(limit + 6) { verdicts.append(limiter.admit(.other, now: t0.addingTimeInterval(0.5))) }
+        XCTAssertEqual(verdicts.filter(\.isAllowed).count, limit)
+        XCTAssertEqual(Array(verdicts.suffix(6)), [.dropReport, .dropReport, .dropReport, .drop, .drop, .drop])
+        // A new window allows again, and reports its own drops again.
         XCTAssertEqual(limiter.admit(.other, now: t0.addingTimeInterval(1.6)), .allow)
+        for _ in 0..<(limit - 1) { _ = limiter.admit(.other, now: t0.addingTimeInterval(1.7)) }
+        XCTAssertEqual(limiter.admit(.other, now: t0.addingTimeInterval(1.7)), .dropReport)
+    }
+
+    /// `stt_state` then `send_text`, both over the budget: the log must be
+    /// able to name the second one, which is the dictation's text.
+    func testTheDropAfterTheFirstIsAlsoReported() {
+        var limiter = InboundRateLimiter()
+        for _ in 0..<InboundRateLimiter.maxMessagesPerSecond { _ = limiter.admit(.other, now: t0) }
+        XCTAssertEqual(limiter.admit(.other, now: t0), .dropReport)   // stt_state
+        XCTAssertEqual(limiter.admit(.other, now: t0), .dropReport)   // send_text
+    }
+
+    /// The wall clock set back by an hour must not shut the window for an hour.
+    func testAClockSetBackStartsANewWindow() {
+        var limiter = InboundRateLimiter()
+        for _ in 0..<(InboundRateLimiter.maxMessagesPerSecond + 2) { _ = limiter.admit(.other, now: t0) }
+        let earlier = t0.addingTimeInterval(-3600)
+        XCTAssertEqual(limiter.admit(.other, now: earlier), .allow)
+        XCTAssertEqual(limiter.admit(.other, now: earlier.addingTimeInterval(0.1)), .allow)
+    }
+
+    /// The type is written to `websocket.log` and comes from the peer.
+    func testAMessageTypeIsMadeSafeForTheLog() {
+        XCTAssertEqual(InboundRateLimiter.logSafe(type: "send_text"), "send_text")
+        XCTAssertEqual(InboundRateLimiter.logSafe(type: nil), "unknown")
+        XCTAssertEqual(InboundRateLimiter.logSafe(type: ""), "unknown")
+        XCTAssertEqual(InboundRateLimiter.logSafe(type: "a\n2026-12-09T00:00:00Z [INFO] forged \"line\""),
+                       "a?2026-12-09T00?00?00Z??INFO??forged??li")   // and cut at 40
+        XCTAssertEqual(InboundRateLimiter.logSafe(type: String(repeating: "x", count: 5_000)).count, 40)
     }
 
     func testAFloodOfAudioIsStillBounded() {

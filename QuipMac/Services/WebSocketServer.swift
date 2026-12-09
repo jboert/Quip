@@ -1284,18 +1284,22 @@ final class WebSocketServer {
                         return
                     }
 
-                    // Rate limit, per client: 10 a second, and a separate, larger
-                    // budget for dictation audio (`InboundRateLimiter`). A drop
-                    // is logged once per one-second window: until 2026-12-09
-                    // it was silent, and it was eating dictation audio.
+                    // Rate limit, per client: 20 a second, and a separate, larger
+                    // budget for dictation audio (`InboundRateLimiter`). The
+                    // first few drops of each second are logged; until
+                    // 2026-12-09 they were silent. Only for a peer that is
+                    // past the auth check, and with the type cleaned, because
+                    // this runs before that check and the type is the peer's.
                     guard let clientIndex = self.clients.firstIndex(where: { $0.connection === connection }) else {
                         return
                     }
                     let verdict = self.clients[clientIndex].rateLimiter.admit(
                         InboundRateLimiter.kind(ofMessageType: messageType))
-                    if verdict == .dropFirstInWindow {
-                        Self.wslog("rate limit: dropping type=\(messageType ?? "unknown") "
-                            + "(over the per-second budget; further drops this second not logged)",
+                    if verdict == .dropReport, !self.requireAuth || self.isAuthenticated(connection) {
+                        Self.wslog("rate limit: dropping type=\(InboundRateLimiter.logSafe(type: messageType)) "
+                            + "from=\(self.clients[clientIndex].remoteDescription ?? "?") "
+                            + "(over the per-second budget; at most "
+                            + "\(InboundRateLimiter.maxReportedDropsPerWindow) drops a second are logged)",
                             severity: .warn)
                     }
                     guard verdict.isAllowed else { return }
