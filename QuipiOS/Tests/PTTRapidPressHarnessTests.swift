@@ -1,3 +1,4 @@
+#if DEBUG
 import XCTest
 import AVFoundation
 @testable import Quip
@@ -18,6 +19,8 @@ import AVFoundation
 /// ring), `WhisperAudioSender`, `RemoteSpeechSession`, the ledger. What is
 /// stood in: the socket (`WebSocketClient.audioChunkSink`) and the Mac, which
 /// answers each final chunk one second later, as the real one does.
+/// The stand-in Mac has no rate limit: the real one's is covered by
+/// `InboundRateLimiterTests` on the Mac side, not here.
 ///
 /// It checks what the Mac's log showed going wrong on 2026-12-09: a press
 /// whose final chunk never arrives, a press that never resolves, and audio
@@ -152,9 +155,16 @@ final class PTTRapidPressHarnessTests: XCTestCase {
             XCTAssertEqual(p.text, "mac text \(i)", "press \(i): typed another press's text, or none")
             XCTAssertTrue(p.seqInOrder, "press \(i): chunks out of order")
             XCTAssertEqual(p.chunksAfterFinal, 0, "press \(i): audio sent after its final chunk")
-            // All of the press, plus most of the 0.5 s pre-roll.
+            // All of the press, plus most of the 0.5 s pre-roll. Measured
+            // with nothing lost: hold + 0.38 to + 0.59. The lower bound lets
+            // up to about 0.2 s of loss through, so read the printed
+            // `audio_minus_hold_s` too. The upper bound catches pre-roll or
+            // chunks sent twice.
             XCTAssertGreaterThan(Double(p.samples) / 16_000, p.hold + 0.2,
                                  "press \(i): the Mac got less audio than the press lasted plus pre-roll")
+            XCTAssertLessThan(Double(p.samples) / 16_000, p.hold + 0.8,
+                              "press \(i): the Mac got more audio than the press and its pre-roll hold")
         }
     }
 }
+#endif
