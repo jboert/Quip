@@ -488,7 +488,7 @@ and Bug fixes on the way improve the app".
 
 The Mac rate-limit fix (`7e88516`, `0a503ba`) held on the owner's normal use:
 34 dictations from 02:21Z, 0 `purged`, 0 `rate limit:` lines, 0 unsent.
-26 had the full pre-roll; the 8 short ones all had `ptt preroll buffers=0`.
+24 had the full pre-roll; the 10 short ones all had `ptt preroll buffers=0` (first written as 26 and 8; the reviewer recounted).
 
 ### Commits
 
@@ -521,4 +521,31 @@ The Mac rate-limit fix (`7e88516`, `0a503ba`) held on the owner's normal use:
   app, and how often `final=rerouted|lost` appears.
 - The rescue needs a second live connection to the same Mac; how often the
   phone has one is not known.
+
+## Addendum 11, 2026-12-09 UTC (reviewer's read of the phone commits, and a privacy fix)
+
+Reviewer (fresh agent; the old one hit its usage limit) on `faf9c1f`,
+`af52993`, `978f218`: **SHIP WITH FOLLOW-UPS** each. Acted on in `0f0f31f`:
+
+- The `ptt arm failed` line `978f218` cited was at a launch, which its
+  `didBecomeActive` re-arm does not cover; and 3 empty pre-rolls came
+  mid-session (an engine stopped while marked armed, which `arm()` skipped).
+  Now `arm()` restarts a stopped engine, retries a failed start twice,
+  re-arms after a configuration change and at the end of a press;
+  `startForwarding` starts an armed-but-stopped engine.
+- `af52993` could send a final chunk to a different Mac (the phone's other
+  client is usually another Mac). Reroute removed; a final chunk that cannot
+  be sent still ends the press at once from the captions.
+- Counts corrected: 10 of 34 without pre-roll, not 8.
+
+The automated security review of `0f0f31f` found that the new automatic
+re-arms could turn the microphone on after the app disarmed it for the
+background. Fixed in `7b73c2f` (`wantsArmed` intent flag, generation counter
+for retries; `armAction(wanted: false)` is always `.none`, tested). `0f0f31f`
+was on the phone from 08:14Z to 08:18Z, not connected to the Mac.
+
+State: phone = `7b73c2f` (08:18:26Z); Mac = `23a4f8b`; QuipiOS 1602 tests
+(1 skipped); microphone harness on the simulator: ten presses whole. Not
+tested on a device: an engine that fails or stops (the simulator's never
+does).
 
