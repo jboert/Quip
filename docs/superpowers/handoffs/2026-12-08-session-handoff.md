@@ -427,3 +427,54 @@ recover a word cut at 150 ms. The model was not what dropped 14 characters.
 - QuipWindows has the same limit of 10 (`ws_server.rs`), unchanged.
 - A press still sends on the connection it started on after a mid-press swap.
 
+## Addendum 9, 2026-12-09 UTC (the reviewer's read of the rate-limit work)
+
+Skepti Cal read `af191ca`, `7e88516` and `0ace3f0`. Verdict: **SHIP WITH
+FOLLOW-UPS**, no correctness bug in the limiter or the lock. Every count in the
+`7e88516` message matched the reviewer's own recount. Builds were forbidden to
+the reviewer, so the gate counts and harness numbers were not rechecked.
+
+### What the reviewer corrected
+
+- **Addendum 8 overstates the cause.** It reads as if the limit explains all of
+  Q-101. Of the 5 purged dictations, 2 were the socket lost mid-press
+  (`Connection reset by peer` 23:08:08Z; `dedup: dropping older connection`
+  00:08:15Z). Those are a separate fault and are not fixed.
+- Of the two dictations transcribed but never typed, the 84-character one
+  (23:08:23Z) was the phone bug fixed in `736899a`; only the 36-character one
+  (00:08:33Z) fits the limit.
+- The "+0.4 to +0.5 s with nothing lost" baseline is from the simulator only.
+  No `ptt preroll` or `sent=` line exists in `phone.log` yet.
+- The new drop log line took the peer's message type unsanitised, before the
+  PIN check (my defect in `7e88516`).
+
+### Commits
+
+- `0a503ba` fix(mac): the log line only after the PIN check, type cleaned
+  (`InboundRateLimiter.logSafe`), `from=` added, 3 drops a second logged,
+  other messages 20 a second (was 10, by reading, not measured), a clock set
+  back starts a new window, comments and CLAUDE.md reworded to "likely",
+  QuipWindows comments corrected.
+- `23a4f8b` test(ios): seams and harness inside `#if DEBUG`, upper bound on
+  audio per press.
+
+### State
+
+- Gate: harness 24 + 49, QuipMac 1490 (1 skipped), QuipiOS 1592 (1 skipped),
+  QuipWindows cargo 638. Win32 UI tests skipped.
+- Mac `/Applications/Quip.app` = `23a4f8b`, launchd, installed 01:26Z.
+- Phone = `0ace3f0` (installed 01:05:56Z). Not reinstalled: `23a4f8b` differs
+  from it only in test code. The app closed on that install and had not
+  reconnected by 01:26Z, so no dictation has run on either fix.
+- `eb-branch` = `origin/eb-branch`. Stale builds removed.
+
+### Open
+
+- Confirm from the owner's normal use, without asking for a test: `audio_s`
+  about 0.4 s above `recv_ms`/1000, no `rate limit:` line, no `purged` without
+  a connection event next to it.
+- Socket lost mid-press (board Q-101, open part).
+- No cap on audio chunk size; `send_text` has no ack or retry; QuipWindows
+  still limits everything to 10 a second.
+- `cfcedd6` and `fe73e1b` have still not had a reviewer's read.
+
