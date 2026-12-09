@@ -257,8 +257,8 @@ final class WebSocketServer {
         let id: UUID = UUID()
         let connection: NWConnection
         var isAuthenticated: Bool = false
-        var messageCount: Int = 0
-        var windowStart: Date = Date()
+        /// Inbound budget: see `InboundRateLimiter` (dictation audio has its own).
+        var rateLimiter = InboundRateLimiter()
         /// Bytes currently in flight (queued for send, completion not yet fired).
         /// When this exceeds `maxPendingBytes`, we stop queueing broadcasts to this
         /// client so a dead/slow socket can't balloon the NWConnection send buffer
@@ -288,25 +288,11 @@ final class WebSocketServer {
         /// client never receives, and cannot paste, `local-only` prompts.
         var isTunnel: Bool = false
 
-        static let maxMessagesPerSecond = 10
         /// Drop broadcasts once a single client has this much buffered. Chosen to
         /// be a couple of TTS audio chunks (~500KB each) worth — enough headroom
         /// for normal bursty traffic, small enough to bound the leak if a phone
         /// silently goes dark.
         static let maxPendingBytes = 2_000_000
-
-        /// Returns true if the message should be allowed, false if rate-limited.
-        mutating func allowMessage() -> Bool {
-            let now = Date()
-            if now.timeIntervalSince(windowStart) >= 1.0 {
-                // New window
-                windowStart = now
-                messageCount = 1
-                return true
-            }
-            messageCount += 1
-            return messageCount <= Self.maxMessagesPerSecond
-        }
     }
 
     /// Publicly observable snapshot of one connected client. Decoupled from
@@ -1298,11 +1284,21 @@ final class WebSocketServer {
                         return
                     }
 
-                    // Rate limit: drop excess messages beyond 10/sec per client
-                    guard let clientIndex = self.clients.firstIndex(where: { $0.connection === connection }),
-                          self.clients[clientIndex].allowMessage() else {
+                    // Rate limit, per client: 10 a second, and a separate, larger
+                    // budget for dictation audio (`InboundRateLimiter`). A drop
+                    // is logged once per one-second window: until 2026-12-09
+                    // it was silent, and it was eating dictation audio.
+                    guard let clientIndex = self.clients.firstIndex(where: { $0.connection === connection }) else {
                         return
                     }
+                    let verdict = self.clients[clientIndex].rateLimiter.admit(
+                        InboundRateLimiter.kind(ofMessageType: messageType))
+                    if verdict == .dropFirstInWindow {
+                        Self.wslog("rate limit: dropping type=\(messageType ?? "unknown") "
+                            + "(over the per-second budget; further drops this second not logged)",
+                            severity: .warn)
+                    }
+                    guard verdict.isAllowed else { return }
 
                     // All other messages require authentication
                     guard !self.requireAuth || self.isAuthenticated(connection) else {
