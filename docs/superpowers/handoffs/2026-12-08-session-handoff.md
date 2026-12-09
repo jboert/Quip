@@ -346,3 +346,24 @@ checks, QuipMac 1439 tests, QuipiOS 1578 tests, all pass. Not run: QuipWindows
   D2PM6R797Q. Stale builds: none (the gate's two DerivedData folders removed).
 - Not seen: a `late=1` line (the double press on the fixed build), the push
   banner on the phone.
+
+## Addendum 7, 2026-12-09 UTC (the owner's rapid-press test)
+
+**Supersedes the phone install state in Addendum 6.**
+
+- iPhone is on `fe73e1b`. Mac still `cfcedd6`. Stale builds: none.
+- Q-100 (lost dictation on a fast second press) seen working: three `late=1`
+  lines, each typed.
+- New, board Q-102: the Mac's text was missing the start of 6 of the first 14
+  dictations that logged both lengths, and that clipped text was being typed.
+  `fe73e1b` types the phone's captions when they are 5 or more characters
+  longer. The cause (probably the pre-roll not reaching the Mac) is open.
+- Q-101 (final chunk lost) has more evidence and no fix: one instance was a
+  Tailscale to LAN swap mid-press; two had no connection event; one press the
+  Mac transcribed was never typed. `fe73e1b` logs `sent=`/`unsent=` and
+  `ptt preroll` to tell these apart. The next step is one rapid-press test
+  and reading those fields.
+- `fe73e1b` was not read by Skepti Cal. Its rule is a pure function with the
+  measured pairs as tests; the gate was green (QuipiOS 1590).
+- Not verified on the device: `why=mac-shorter`, `sent=`, `ptt preroll` (no
+  dictation since the install at about 00:14Z).
