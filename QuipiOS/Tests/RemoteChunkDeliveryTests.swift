@@ -1,9 +1,8 @@
 import XCTest
 @testable import Quip
 
-/// A press whose own connection is gone must not lose its final chunk, or
-/// wait 8 s for a transcript that cannot come. Background in
-/// `RemoteChunkDelivery`.
+/// A press whose final chunk cannot be sent must not wait 8 s for a
+/// transcript that cannot come. Background in `RemoteChunkDelivery`.
 @MainActor
 final class RemoteChunkDeliveryTests: XCTestCase {
 
@@ -26,67 +25,53 @@ final class RemoteChunkDeliveryTests: XCTestCase {
     }
 
     func testChunksGoOnThePressesOwnConnectionWhenItIsUp() {
-        var onPrimary: [Int] = [], onOther: [Int] = []
+        var onPrimary: [Int] = []
         let primary = client(up: true) { onPrimary.append($0.seq) }
-        let other = client(up: true) { onOther.append($0.seq) }
         let count = RemoteChunkCount()
         var lost = 0
         for seq in 0..<3 {
             RemoteChunkDelivery.send(chunk(seq, final: seq == 2), primary: primary,
-                                     alternate: { other }, count: count, finalLost: { lost += 1 })
+                                     count: count, finalLost: { lost += 1 })
         }
         XCTAssertEqual(onPrimary, [0, 1, 2])
-        XCTAssertEqual(onOther, [])
         XCTAssertEqual(count.sent, 3)
         XCTAssertEqual(count.unsent, 0)
         XCTAssertEqual(count.final, .sent)
         XCTAssertEqual(lost, 0)
     }
 
-    /// The press's connection dropped mid-press: earlier chunks are not
-    /// resent (the Mac would append them twice), the final one is.
-    func testTheFinalChunkMovesToTheOtherConnection() {
-        var onOther: [Int] = []
+    /// The connection dropped mid-press: earlier chunks are counted unsent,
+    /// and the final one ends the press, once.
+    func testAFinalChunkWithNoSocketEndsThePressOnce() {
         let primary = client(up: false)
-        let other = client(up: true) { onOther.append($0.seq) }
         let count = RemoteChunkCount()
         var lost = 0
         for seq in 0..<3 {
             RemoteChunkDelivery.send(chunk(seq, final: seq == 2), primary: primary,
-                                     alternate: { other }, count: count, finalLost: { lost += 1 })
+                                     count: count, finalLost: { lost += 1 })
         }
-        XCTAssertEqual(onOther, [2])
-        XCTAssertEqual(count.unsent, 3)
-        XCTAssertEqual(count.final, .rerouted)
-        XCTAssertEqual(lost, 0)
+        RemoteChunkDelivery.send(chunk(3, final: true), primary: primary,
+                                 count: count, finalLost: { lost += 1 })
+        XCTAssertEqual(count.unsent, 4)
+        XCTAssertEqual(count.final, .lost)
+        XCTAssertEqual(lost, 1, "a second final must not resolve again")
     }
 
-    func testWithNoOtherConnectionThePressEndsAtOnce() {
-        let primary = client(up: false)
+    /// A press whose earlier chunks did not go out but whose final one did
+    /// is not ended early: the Mac will answer for what it got.
+    func testOnlyTheFinalChunkDecides() {
+        var up = false
+        let primary = WebSocketClient()
+        primary.audioChunkSink = { _ in up }
         let count = RemoteChunkCount()
         var lost = 0
-        RemoteChunkDelivery.send(chunk(0, final: true), primary: primary,
-                                 alternate: { nil }, count: count, finalLost: { lost += 1 })
-        XCTAssertEqual(count.final, .lost)
-        XCTAssertEqual(lost, 1)
-    }
-
-    /// The "other" connection is the same client (the phone has one
-    /// connection to this Mac), or it is not connected: neither counts.
-    func testTheSameOrADisconnectedClientIsNotARescue() {
-        for useSame in [true, false] {
-            var onOther: [Int] = []
-            let primary = client(up: false)
-            let disconnected = client(up: true, connected: false) { onOther.append($0.seq) }
-            let count = RemoteChunkCount()
-            var lost = 0
-            RemoteChunkDelivery.send(chunk(0, final: true), primary: primary,
-                                     alternate: { useSame ? primary : disconnected },
-                                     count: count, finalLost: { lost += 1 })
-            XCTAssertEqual(onOther, [], "same=\(useSame)")
-            XCTAssertEqual(count.final, .lost, "same=\(useSame)")
-            XCTAssertEqual(lost, 1, "same=\(useSame)")
-        }
+        RemoteChunkDelivery.send(chunk(0), primary: primary, count: count, finalLost: { lost += 1 })
+        up = true
+        RemoteChunkDelivery.send(chunk(1, final: true), primary: primary, count: count, finalLost: { lost += 1 })
+        XCTAssertEqual(count.unsent, 1)
+        XCTAssertEqual(count.sent, 1)
+        XCTAssertEqual(count.final, .sent)
+        XCTAssertEqual(lost, 0)
     }
 
     /// End to end with the ledger: a lost final chunk resolves the released
@@ -98,7 +83,7 @@ final class RemoteChunkDeliveryTests: XCTestCase {
         let id = session
         let sender = WhisperAudioSender(sessionId: id) { msg in
             Task { @MainActor in
-                RemoteChunkDelivery.send(msg, primary: primary, alternate: { nil }, count: count,
+                RemoteChunkDelivery.send(msg, primary: primary, count: count,
                                          finalLost: { _ = ledger.route(sessionId: id, text: "",
                                                                        error: "final-chunk-not-sent") })
             }
@@ -128,10 +113,5 @@ final class RemoteChunkDeliveryTests: XCTestCase {
                                            finalChars: 20, sent: 12, unsent: 9, late: false,
                                            failed: 2, final: .lost),
             "ptt stop path=remote whisper_chars=0 caption_chars=20 used=captions chars=20 sent=12 unsent=9 failed=2 final=lost")
-        XCTAssertEqual(
-            RemoteDictationOutcome.logLine(whisperChars: 18, captionChars: 20, choice: choice,
-                                           finalChars: 20, sent: 12, unsent: 9, late: false,
-                                           final: .rerouted),
-            "ptt stop path=remote whisper_chars=18 caption_chars=20 used=captions chars=20 sent=12 unsent=9 final=rerouted")
     }
 }

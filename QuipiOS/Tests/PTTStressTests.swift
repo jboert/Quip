@@ -406,4 +406,19 @@ final class PTTStressTests: XCTestCase {
         XCTAssertEqual(arms, afterStart + 1, "no arm while paused")
         handler.stopMonitoring()
     }
+
+    // MARK: - What arm() does with the engine
+
+    func testArmActionTable() {
+        typealias A = SpeechService.ArmAction
+        // Not armed: arm, press or not (a cold start).
+        XCTAssertEqual(SpeechService.armAction(isArmed: false, running: false, pressInProgress: false), A.arm)
+        XCTAssertEqual(SpeechService.armAction(isArmed: false, running: false, pressInProgress: true), A.arm)
+        // Armed and running: nothing.
+        XCTAssertEqual(SpeechService.armAction(isArmed: true, running: true, pressInProgress: false), A.none)
+        XCTAssertEqual(SpeechService.armAction(isArmed: true, running: true, pressInProgress: true), A.none)
+        // Armed but iOS stopped the engine: restart, unless a press owns the tap.
+        XCTAssertEqual(SpeechService.armAction(isArmed: true, running: false, pressInProgress: false), A.arm)
+        XCTAssertEqual(SpeechService.armAction(isArmed: true, running: false, pressInProgress: true), A.leaveForPress)
+    }
 }

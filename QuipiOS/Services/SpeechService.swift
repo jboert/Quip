@@ -206,6 +206,35 @@ final class SpeechService {
         sampleRate > 0 && channels > 0
     }
 
+    /// What `arm()` should do with the long-lived audio engine.
+    enum ArmAction: Equatable {
+        /// Armed and running: nothing to do.
+        case none
+        /// Not armed, or armed but the engine has stopped: (re)install the
+        /// idle tap and start the engine.
+        case arm
+        /// The engine has stopped but a press owns the tap; swapping in the
+        /// idle tap would cut the press off. Left to the press's own end.
+        case leaveForPress
+    }
+
+    /// `pressInProgress`: a press is recording or flushing (a remote press
+    /// forwarding audio, or a local recognition request or analyzer session).
+    ///
+    /// Why "armed but stopped" re-arms. iOS stops the engine itself when the
+    /// audio route or format changes (`AVAudioEngineConfigurationChange`),
+    /// and `isArmed` stayed true, so `arm()` returned at once and the next
+    /// press found no pre-roll (2026-12-09: 3 of the 10 presses with
+    /// `ptt preroll buffers=0` came mid-session, with no return to the app).
+    nonisolated static func armAction(isArmed: Bool, running: Bool, pressInProgress: Bool) -> ArmAction {
+        if isArmed && running { return .none }
+        if isArmed && pressInProgress { return .leaveForPress }
+        return .arm
+    }
+
+    /// Engine start failures retried by `arm()`, one second apart.
+    nonisolated static let armRetries = 2
+
     nonisolated static func hasCaptureAuthorization(
         speechStatus: SFSpeechRecognizerAuthorizationStatus,
         recordPermission: AVAudioSession.RecordPermission
@@ -285,14 +314,12 @@ final class SpeechService {
             }
             let chunkCount = RemoteChunkCount()
             remoteChunkCount = chunkCount
-            // `RemoteChunkDelivery`: the final chunk is rescued onto the
-            // phone's current connection when this press's own one is gone,
-            // and with none the press resolves now instead of in 8 s.
+            // `RemoteChunkDelivery`: a final chunk that cannot be sent ends
+            // the press now, from its captions, instead of in 8 s.
             let sender = WhisperAudioSender(sessionId: sessionToken) { [weak self] chunk in
                 Task { @MainActor in
                     RemoteChunkDelivery.send(
                         chunk, primary: ws,
-                        alternate: { [weak self] in self?.webSocket },
                         count: chunkCount,
                         finalLost: { [weak self] in
                             _ = self?.remoteLedger.route(sessionId: sessionToken, text: "",
@@ -625,6 +652,13 @@ private class AudioWorker: @unchecked Sendable {
     // every new recognition task can replay pre-roll and avoid first-word clip.
     private let ring = AudioRingBuffer(window: 0.5)
     private var isArmed = false
+    /// A remote press is forwarding audio (`startForwarding` until
+    /// `stopForwarding`). Set on `queue`.
+    private var isForwarding = false
+    /// See `SpeechService.ArmAction`. Read on `queue`.
+    private var pressInProgress: Bool {
+        isForwarding || recognitionRequest != nil || analyzerSession != nil || isFlushing
+    }
     /// Log-only: the engine stops itself when the audio hardware's format or
     /// route changes and says so with this notification. Nothing here
     /// restarts it; the line in `phone.log` is to learn whether that is why a
@@ -649,51 +683,87 @@ private class AudioWorker: @unchecked Sendable {
     func arm() {
         refreshAnalyzerReadiness()
         queue.async { [self] in
-            guard !self.isArmed else { return }
-            let session = AVAudioSession.sharedInstance()
-            // LOG-ONLY. Control flow is deliberately unchanged (we still fall
-            // through and install the tap exactly as before) — the PTT
-            // audio-session lifecycle is not being touched. But an activation
-            // failure means the engine taps a dead session and PTT captures
-            // pure silence, which until now looked identical to a working mic.
-            do {
-                try session.setActive(true)
-            } catch {
-                print("[Quip][PTT] arm: AVAudioSession.setActive(true) FAILED err=\(error) — mic may capture silence")
-            }
+            self.armOnQueue(attempt: 0, reason: "arm")
+        }
+    }
 
-            let input = self.audioEngine.inputNode
-            input.removeTap(onBus: 0)
-            let format = input.outputFormat(forBus: 0)
-            guard SpeechService.canTapInput(sampleRate: format.sampleRate, channels: format.channelCount) else {
-                // Stay unarmed; the next arm (PTT press, foreground) retries.
-                PhoneLog.log("ptt arm skipped: input has no format rate=\(Int(format.sampleRate)) ch=\(format.channelCount)")
-                return
+    /// Call on `queue`. `attempt` counts engine start failures retried so
+    /// far; `reason` names the caller in `phone.log`.
+    private func armOnQueue(attempt: Int, reason: String) {
+        switch SpeechService.armAction(isArmed: isArmed, running: audioEngine.isRunning,
+                                       pressInProgress: pressInProgress) {
+        case .none:
+            return
+        case .leaveForPress:
+            PhoneLog.log("ptt arm deferred: engine stopped during a press reason=\(reason)")
+            return
+        case .arm:
+            break
+        }
+        if isArmed {
+            // Armed, but the engine stopped under us (route or format change).
+            PhoneLog.log("ptt engine stopped while armed; restarting reason=\(reason)")
+            isArmed = false
+        }
+        let session = AVAudioSession.sharedInstance()
+        // LOG-ONLY. Control flow is deliberately unchanged (we still fall
+        // through and install the tap exactly as before) — the PTT
+        // audio-session lifecycle is not being touched. But an activation
+        // failure means the engine taps a dead session and PTT captures
+        // pure silence, which until now looked identical to a working mic.
+        do {
+            try session.setActive(true)
+        } catch {
+            print("[Quip][PTT] arm: AVAudioSession.setActive(true) FAILED err=\(error) — mic may capture silence")
+        }
+
+        let input = audioEngine.inputNode
+        input.removeTap(onBus: 0)
+        let format = input.outputFormat(forBus: 0)
+        guard SpeechService.canTapInput(sampleRate: format.sampleRate, channels: format.channelCount) else {
+            // Stay unarmed; the next arm (PTT press, foreground) retries.
+            PhoneLog.log("ptt arm skipped: input has no format rate=\(Int(format.sampleRate)) ch=\(format.channelCount)")
+            return
+        }
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+            guard let self else { return }
+            let now = Date()
+            // Always forward to the live request when one is attached.
+            self.recognitionRequest?.append(buffer)
+            self.appendToAnalyzer(buffer)
+            // Always retain last 500ms for pre-roll replay.
+            self.ring.append(buffer: buffer, at: now)
+        }
+        do {
+            audioEngine.prepare()
+            try audioEngine.start()
+            isArmed = true
+            PhoneLog.log("ptt armed rate=\(Int(format.sampleRate)) reason=\(reason)"
+                + (attempt > 0 ? " attempt=\(attempt + 1)" : ""))
+        } catch {
+            NSLog("[Quip][PTT] arm: engine start failed: %@", error.localizedDescription)
+            // Seen at launch (2026-12-09T07:52:54Z). Without a retry the
+            // next press started the microphone cold, with no pre-roll.
+            let retry = attempt < SpeechService.armRetries
+            PhoneLog.log("ptt arm failed: engine did not start reason=\(reason)"
+                + (retry ? " retry_in_ms=1000" : " giving-up"))
+            if retry {
+                queue.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                    self?.armOnQueue(attempt: attempt + 1, reason: reason)
+                }
             }
-            input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+        }
+        if configChangeObserver == nil {
+            configChangeObserver = NotificationCenter.default.addObserver(
+                forName: .AVAudioEngineConfigurationChange, object: audioEngine, queue: nil
+            ) { [weak self] _ in
                 guard let self else { return }
-                let now = Date()
-                // Always forward to the live request when one is attached.
-                self.recognitionRequest?.append(buffer)
-                self.appendToAnalyzer(buffer)
-                // Always retain last 500ms for pre-roll replay.
-                self.ring.append(buffer: buffer, at: now)
-            }
-            do {
-                self.audioEngine.prepare()
-                try self.audioEngine.start()
-                self.isArmed = true
-                PhoneLog.log("ptt armed rate=\(Int(format.sampleRate))")
-            } catch {
-                NSLog("[Quip][PTT] arm: engine start failed: %@", error.localizedDescription)
-                PhoneLog.log("ptt arm failed: engine did not start")
-            }
-            if self.configChangeObserver == nil {
-                let engine = self.audioEngine
-                self.configChangeObserver = NotificationCenter.default.addObserver(
-                    forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
-                ) { [weak engine] _ in
-                    PhoneLog.log("ptt engine config-change running=\(engine?.isRunning == true ? 1 : 0)")
+                self.queue.async {
+                    PhoneLog.log("ptt engine config-change running=\(self.audioEngine.isRunning ? 1 : 0)")
+                    // iOS stopped the engine; bring the idle tap back now so
+                    // the next press has its pre-roll. A press in progress is
+                    // left alone (`armAction`).
+                    self.armOnQueue(attempt: 0, reason: "config-change")
                 }
             }
         }
@@ -1002,6 +1072,7 @@ private class AudioWorker: @unchecked Sendable {
     func startForwarding(onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
                          onCaption: (@Sendable (String) -> Void)? = nil) {
         queue.async { [self] in
+            self.isForwarding = true
             // Cold-start fallback: if `arm()` never ran or its `audioEngine.start()`
             // threw, `isArmed=false` and the prior silent-bail produced no audio
             // chunks (Mac → no transcript) and no captions (§B8 path) — exactly
@@ -1013,7 +1084,10 @@ private class AudioWorker: @unchecked Sendable {
             let wasArmed = self.isArmed
             let wasRunning = self.audioEngine.isRunning
             let ringBefore = self.ring.diagnostics(relativeTo: Date())
-            if !self.isArmed {
+            // `|| !isRunning`: armed, but iOS stopped the engine (route or
+            // format change). Trusting `isArmed` alone left the press with
+            // no audio at all.
+            if !self.isArmed || !self.audioEngine.isRunning {
                 do {
                     let session = AVAudioSession.sharedInstance()
                     // LOG-ONLY, as in `arm()`. Kept as an inner catch rather
@@ -1124,6 +1198,7 @@ private class AudioWorker: @unchecked Sendable {
     /// subsequent local-path presses get pre-roll replay.
     func stopForwarding() {
         queue.async { [self] in
+            self.isForwarding = false
             guard self.isArmed else { return }
             // Cancel the captions task if remote-with-captions was running.
             self.recognitionTask?.cancel()
@@ -1143,6 +1218,9 @@ private class AudioWorker: @unchecked Sendable {
                 self.appendToAnalyzer(buffer)
                 self.ring.append(buffer: buffer, at: Date())
             }
+            // The engine may have stopped during the press (an arm attempt
+            // then was deferred to here); no-op when it is running.
+            self.armOnQueue(attempt: 0, reason: "press-ended")
         }
     }
 }

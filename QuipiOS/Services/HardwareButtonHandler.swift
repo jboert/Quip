@@ -287,13 +287,15 @@ final class HardwareButtonHandler {
     /// Call when the app becomes active. Asks for the microphone again if PTT
     /// is live; `SpeechService.arm()` does nothing when it is already armed.
     ///
-    /// Why. `resumeAfterBackground` arms from `willEnterForeground`, before
-    /// the app is active, and there the engine can fail to start
-    /// (`phone.log` 2026-12-09T07:52:54Z: `ptt arm failed: engine did not
-    /// start`, on return to the app). Nothing tried again, so the next press
-    /// started the microphone cold and sent the Mac no audio from before the
-    /// press: 8 of 34 dictations that night had `ptt preroll buffers=0`, and
-    /// those 8 were the ones whose start the Mac missed.
+    /// Why. 10 of 34 dictations on 2026-12-09 had `ptt preroll buffers=0`
+    /// (no audio from before the press reached the Mac), and those 10 were
+    /// the ones whose start the Mac missed. 7 of them were the first press
+    /// after returning to the app, where `resumeAfterBackground` arms from
+    /// `willEnterForeground`, before the app is active. That an arm fails
+    /// there is inferred, not logged; the one `ptt arm failed` seen
+    /// (07:52:54Z) was at a launch, which `SpeechService.arm()` now retries
+    /// itself. This hook covers the return path, and an engine that stopped
+    /// while armed.
     func rearmIfMonitoring() {
         guard isMonitoring else { return }
         onArm?()
