@@ -615,6 +615,12 @@ private class AudioWorker: @unchecked Sendable {
     // every new recognition task can replay pre-roll and avoid first-word clip.
     private let ring = AudioRingBuffer(window: 0.5)
     private var isArmed = false
+    /// Log-only: the engine stops itself when the audio hardware's format or
+    /// route changes and says so with this notification. Nothing here
+    /// restarts it; the line in `phone.log` is to learn whether that is why a
+    /// press on the phone finds no pre-roll (2026-12-09: 0 ms on the device,
+    /// 500 ms on the simulator, same code).
+    private var configChangeObserver: NSObjectProtocol?
 
     // SpeechAnalyzer engine (iOS 26+). Readiness is probed ahead of time so a
     // PTT press can build its session synchronously; anything short of ready
@@ -667,8 +673,18 @@ private class AudioWorker: @unchecked Sendable {
                 self.audioEngine.prepare()
                 try self.audioEngine.start()
                 self.isArmed = true
+                PhoneLog.log("ptt armed rate=\(Int(format.sampleRate))")
             } catch {
                 NSLog("[Quip][PTT] arm: engine start failed: %@", error.localizedDescription)
+                PhoneLog.log("ptt arm failed: engine did not start")
+            }
+            if self.configChangeObserver == nil {
+                let engine = self.audioEngine
+                self.configChangeObserver = NotificationCenter.default.addObserver(
+                    forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+                ) { [weak engine] _ in
+                    PhoneLog.log("ptt engine config-change running=\(engine?.isRunning == true ? 1 : 0)")
+                }
             }
         }
     }
@@ -687,6 +703,7 @@ private class AudioWorker: @unchecked Sendable {
             self.audioEngine.inputNode.removeTap(onBus: 0)
             self.ring.clear()
             self.isArmed = false
+            PhoneLog.log("ptt disarmed")
             // Release the shared AVAudioSession so iOS clears the mic
             // indicator. .notifyOthersOnDeactivation lets backgrounded
             // music apps resume. Best-effort — if TTS is mid-playback
@@ -982,6 +999,10 @@ private class AudioWorker: @unchecked Sendable {
             // local-path `start(onUpdate:)` fallback so remote PTT degrades the
             // same way: try to bring the engine up here, and only abort if even
             // that fails.
+            // For the `ptt preroll` line: what this press found.
+            let wasArmed = self.isArmed
+            let wasRunning = self.audioEngine.isRunning
+            let ringBefore = self.ring.diagnostics(relativeTo: Date())
             if !self.isArmed {
                 do {
                     let session = AVAudioSession.sharedInstance()
@@ -1034,7 +1055,13 @@ private class AudioWorker: @unchecked Sendable {
             // How much audio from before the press went to the Mac. When the
             // Mac's text is missing the first word, this says whether the
             // pre-roll was there to send.
-            PhoneLog.log("ptt preroll buffers=\(preRoll.count) ms=\(Int(Double(preRollFrames) / format.sampleRate * 1000))")
+            // `armed`/`running`: the engine's state when the press arrived
+            // (armed=0 is a cold start, armed=1 running=0 an engine that
+            // stopped under us). `ring_total`: buffers the idle tap ever
+            // delivered; `newest_age_ms`: age of the last one (-1: none held).
+            PhoneLog.log("ptt preroll buffers=\(preRoll.count) ms=\(Int(Double(preRollFrames) / format.sampleRate * 1000))"
+                + " armed=\(wasArmed ? 1 : 0) running=\(wasRunning ? 1 : 0)"
+                + " ring_total=\(ringBefore.total) newest_age_ms=\(ringBefore.newestAgeMs ?? -1)")
             if let onCaption {
                 self.beginCaptionTask(onCaption: onCaption)
             }

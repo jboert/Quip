@@ -18,6 +18,7 @@ final class AudioRingBuffer: @unchecked Sendable {
     private let window: TimeInterval
     private let lock = NSLock()
     private var storage: [Entry] = []
+    private var appendedTotal = 0
 
     init(window: TimeInterval) {
         self.window = window
@@ -26,7 +27,19 @@ final class AudioRingBuffer: @unchecked Sendable {
     func append(buffer: AVAudioPCMBuffer, at timestamp: Date) {
         lock.lock(); defer { lock.unlock() }
         storage.append(Entry(buffer: buffer, timestamp: timestamp))
+        appendedTotal += 1
         prune(relativeTo: timestamp)
+    }
+
+    /// For diagnostics, and it changes nothing: how many buffers were ever
+    /// appended, and how old the newest one still held is (nil when none is
+    /// held). Tells "the microphone tap never delivered" (`total` 0) from "it
+    /// stopped delivering a while ago" (a large age) when the pre-roll at a
+    /// press turns out empty.
+    func diagnostics(relativeTo now: Date) -> (total: Int, newestAgeMs: Int?) {
+        lock.lock(); defer { lock.unlock() }
+        let age = storage.last.map { Int(now.timeIntervalSince($0.timestamp) * 1000) }
+        return (appendedTotal, age)
     }
 
     func entries(relativeTo now: Date) -> [Entry] {

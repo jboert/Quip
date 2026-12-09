@@ -64,4 +64,21 @@ final class AudioRingBufferTests: XCTestCase {
         ring.clear()
         XCTAssertTrue(ring.entries(relativeTo: base).isEmpty)
     }
+
+    func testDiagnosticsCountEveryAppendAndAgeTheNewestWithoutPruning() {
+        let ring = AudioRingBuffer(window: 0.5)
+        let now = Date()
+        XCTAssertEqual(ring.diagnostics(relativeTo: now).total, 0)
+        XCTAssertNil(ring.diagnostics(relativeTo: now).newestAgeMs)
+        ring.append(buffer: makeBuffer(), at: now.addingTimeInterval(-3.0))
+        ring.append(buffer: makeBuffer(), at: now.addingTimeInterval(-2.0))
+        // Both are older than the window, and the newest is still reported:
+        // that is the "tap stopped two seconds ago" reading.
+        let state = ring.diagnostics(relativeTo: now)
+        XCTAssertEqual(state.total, 2)
+        XCTAssertEqual(state.newestAgeMs, 2000)
+        XCTAssertTrue(ring.entries(relativeTo: now).isEmpty)
+        XCTAssertEqual(ring.diagnostics(relativeTo: now).total, 2, "the count survives pruning")
+        XCTAssertNil(ring.diagnostics(relativeTo: now).newestAgeMs)
+    }
 }
