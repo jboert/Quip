@@ -367,3 +367,63 @@ checks, QuipMac 1439 tests, QuipiOS 1578 tests, all pass. Not run: QuipWindows
   measured pairs as tests; the gate was green (QuipiOS 1590).
 - Not verified on the device: `why=mac-shorter`, `sent=`, `ptt preroll` (no
   dictation since the install at about 00:14Z).
+
+## Addendum 8, 2026-12-09 UTC ("can't you automate this?")
+
+The owner, after being asked for a third round of hand dictation: "how many
+more tests I have to run can't you automate this? I need you to automate this.
+You're wasting my time." From here on dictation is tested by a harness, not by
+the owner.
+
+### What was found
+
+The Mac read at most 10 messages a second from each phone
+(`WebSocketServer`, `ClientConnection.allowMessage`) and dropped the rest with
+no log line. Dictation audio is 100 ms chunks: 10 a second, plus a burst of 5 at
+the press (the pre-roll), plus state, log and heartbeat messages. So every
+dictation lost audio.
+
+- Real logs: all 20 `transcribe` lines between the Mac build of
+  2026-12-08T22:52Z and the fix have `audio_s` minus `recv_ms`/1000 between
+  -0.47 and +0.12 s; nothing lost would give about +0.4 to +0.5 s.
+- Reproduced without a person: `PTTRapidPressHarnessTests` with
+  `TEST_RUNNER_QUIP_PTT_HARNESS_OLD_MAC_LIMIT=1`: 29 chunks dropped over ten
+  presses, a hole in every press, one press without its final chunk (resolved by
+  the 8 s timeout). Without the limit: all ten whole.
+- This is the likely cause of Q-102 (Mac text missing words), Q-101 (final chunk
+  lost) and the dictation that was transcribed but never typed. None of the
+  three is confirmed on the live Mac yet.
+
+Also measured, and ruled out as the cause: Whisper itself. Five synthetic
+sentences through the real model with the first 150 ms or 300 ms cut off lose
+only the first word or two, and half a second of silence in front lets it
+recover a word cut at 150 ms. The model was not what dropped 14 characters.
+
+### Commits
+
+- `af191ca` fix(shared): lock on the pre-roll ring buffer (a real data race,
+  found by reading; not shown to cause anything seen).
+- `7e88516` fix(mac): `InboundRateLimiter`: audio chunks 60 a second, everything
+  else 10; drops logged once per second (`rate limit: dropping type=…`).
+- `0ace3f0` test(ios): the harness, and two test seams
+  (`WebSocketClient.audioChunkSink`, `SpeechService.authorizeForTesting()`).
+
+### Gate and install state
+
+- Gate: harness 24 + 49, QuipMac 1487 (1 skipped), QuipiOS 1592 (1 skipped).
+- Mac `/Applications/Quip.app` = `7e88516`, launchd, started 01:01:59Z, Whisper
+  ready 01:03:31Z (cold load 92 s).
+- Phone = `0ace3f0`, installed 01:05:56Z. The app closes on install; it had not
+  reconnected when this was written.
+- Stale builds removed; `mdfind` finds only `/Applications/Quip.app`.
+
+### Still to do
+
+- Read the next real dictations (the owner's normal use is enough):
+  `audio_s` about 0.4 s above `recv_ms`/1000, no `purged`, no `rate limit:`
+  line, no `why=mac-shorter`.
+- Skepti Cal's read of `af191ca`, `7e88516`, `0ace3f0` was running when this was
+  written; `cfcedd6` and `fe73e1b` were never reviewed.
+- QuipWindows has the same limit of 10 (`ws_server.rs`), unchanged.
+- A press still sends on the connection it started on after a mid-press swap.
+
