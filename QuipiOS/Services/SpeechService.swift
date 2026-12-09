@@ -157,6 +157,14 @@ final class SpeechService {
         }
     }
 
+    /// Test seam, never called by the app: `PTTRapidPressHarnessTests` has the
+    /// microphone, but nothing can grant speech recognition to a simulator
+    /// from the command line, and the remote path does not need it (it only
+    /// feeds the on-screen captions).
+    func authorizeForTesting() {
+        isAuthorized = true
+    }
+
     func requestAuthorization() {
         let speechStatus = SFSpeechRecognizer.authorizationStatus()
         let recordPermission = AVAudioSession.sharedInstance().recordPermission

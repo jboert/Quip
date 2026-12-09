@@ -78,6 +78,35 @@ change pays nothing. `QUIP_QA_SIM_UDID` overrides the QA simulator.
 QuipLinux and QuipAndroid are reported as skipped rather than run — they are not
 built on this machine, and an unrun suite must never be reported as green.
 
+### Dictation without a person
+
+"Dictate a few times, some back to back" is automated. `PTTRapidPressHarnessTests`
+runs ten presses through the phone's real audio path on the simulator
+(`SpeechService`, the audio engine and tap, the pre-roll, `WhisperAudioSender`,
+`RemoteSpeechSession`, the ledger) against a stand-in Mac that answers each
+final chunk a second later. Opt-in, about 40 s, needs the simulator's
+microphone:
+
+```bash
+xcrun simctl privacy <udid> grant microphone <app bundle id>
+cd QuipiOS && xcodegen generate
+TEST_RUNNER_QUIP_PTT_HARNESS=1 xcodebuild -project QuipiOS.xcodeproj -scheme QuipiOS \
+  -destination "id=<udid>" test -only-testing:QuipiOSTests/PTTRapidPressHarnessTests
+git checkout QuipiOS.xcodeproj/project.pbxproj
+```
+
+It prints one `QUIP-HARNESS press=…` line per press (chunks, audio against the
+hold time, whether the final chunk arrived, how long the result took) and fails
+when a press loses audio, its final chunk or its result. Add
+`TEST_RUNNER_QUIP_PTT_HARNESS_OLD_MAC_LIMIT=1` to make the stand-in Mac read only
+10 messages a second, as the real one did before `7e88516`: the run then fails
+the way real dictations did (2026-12-09: 29 chunks dropped over the ten presses,
+one press without its final chunk and resolved only by the 8 s timeout).
+
+What it does not cover: the real socket, the real Mac and its Whisper model
+(`WhisperLiveDecodeTests` covers the model), and the phone's own captions (speech
+recognition cannot be granted to a simulator from the command line).
+
 ### At commit time
 
 `tools/install-git-hooks.sh` installs a `pre-commit` hook that runs the same

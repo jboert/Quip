@@ -413,6 +413,9 @@ final class WebSocketClient {
     var whisperStatus: WhisperState = .preparing
     /// Mac returned the final transcript for a session.
     var onTranscriptResult: ((UUID, String, String?) -> Void)?
+    /// Test seam, nil in the app: when set, audio chunks go here instead of
+    /// the socket, so a test can stand in for the Mac (`PTTRapidPressHarnessTests`).
+    var audioChunkSink: ((AudioChunkMessage) -> Void)?
     /// Mac returned a diagnostics bundle (zip of the three logs + system
     /// info). Wired by ConnectionDiagnosticsSheet to drop the zip in
     /// Documents and open a UIActivityViewController.
@@ -1131,6 +1134,10 @@ final class WebSocketClient {
     /// `unsent=`), because a dropped chunk is speech the Mac never hears.
     @discardableResult
     func sendAudioChunk(_ msg: AudioChunkMessage) -> Bool {
+        if let audioChunkSink {
+            audioChunkSink(msg)
+            return true
+        }
         guard let data = MessageCoder.encode(msg),
               let task = webSocketTask else { return false }
         task.send(.data(data)) { err in
