@@ -24,6 +24,19 @@ final class LiveLayoutSyncTests: XCTestCase {
         XCTAssertEqual(LiveLayoutRules.framesForArrange(customFrames: planned, isLive: false).keys.sorted(), ["a"])
     }
 
+    // MARK: - Only on-screen windows get a layout slot
+
+    /// An enabled window on another desktop (or minimized) took a column, so
+    /// five visible windows were squeezed into the right half of the display
+    /// (owner, 2026-12-11: "the windows are jammed"; 3440 / 10 = 344 pt each).
+    func test_enabledWindows_skipsWindowsNotOnScreen() {
+        let wm = manager(windows: ["a", "b", "c"], applier: RecordingApplier())
+        wm.windows[1].isOnVisibleScreen = false
+        let state = LayoutState(defaults: defaults)
+        XCTAssertEqual(state.enabledWindows(in: wm).map(\.id), ["a", "c"])
+        XCTAssertEqual(state.currentFrames(for: state.enabledWindows(in: wm)).count, 2)
+    }
+
     // MARK: - Fixtures
 
     /// Records what an apply asked for instead of calling Accessibility.

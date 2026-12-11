@@ -525,8 +525,10 @@ struct MainWindow: View {
         layoutState.displayWindows(in: windowManager)
     }
 
+    /// Same set Arrange and Live lay out (`LayoutState.enabledWindows`), so
+    /// the preview never draws a slot for a window that is not on screen.
     private var enabledWindows: [ManagedWindow] {
-        displayWindows.filter(\.isEnabled)
+        layoutState.enabledWindows(in: windowManager)
     }
 
     private var enabledWindowCount: Int {

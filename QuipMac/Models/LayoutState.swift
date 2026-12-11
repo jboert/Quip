@@ -59,8 +59,13 @@ final class LayoutState {
         return windowManager.windows.filter { $0.displayID == display.id }
     }
 
+    /// The windows that get a layout slot: enabled AND on screen. An enabled
+    /// window on another desktop or minimized used to take a slot it could
+    /// never fill (Accessibility cannot move it), squeezing the visible ones
+    /// into the rest of the display: five windows in ten 344 pt columns on
+    /// the right half of a 3440 pt display (owner, 2026-12-11).
     func enabledWindows(in windowManager: WindowManager) -> [ManagedWindow] {
-        displayWindows(in: windowManager).filter(\.isEnabled)
+        displayWindows(in: windowManager).filter { $0.isEnabled && $0.isOnVisibleScreen }
     }
 
     /// Frames the preview draws and Arrange uses. A window the user dragged to
