@@ -11,6 +11,8 @@ struct MainWindow: View {
     @Environment(CloudflareTunnel.self) private var tunnel
     @Environment(TailscaleService.self) private var tailscale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(LayoutState.self) private var layoutState
+    @Environment(LiveLayoutSync.self) private var liveSync
 
     /// The preview's spring on a layout or window-count change; none under
     /// Reduce Motion.
@@ -50,14 +52,10 @@ struct MainWindow: View {
         return "ws://\(address):\(port)"
     }
 
-    @State private var selectedDisplayId: String?
     @State private var selectedWindowId: String?
     @State private var localWSURL: String = MainWindow.computeLocalWSURL()
 
-    @State private var layoutMode: LayoutMode = .columns
-    @State private var customTemplate: CustomLayoutTemplate = .largeLeftSmallRight
     @State private var isDragToResizeEnabled = false
-    @State private var customFrames: [String: NormalizedRect] = [:]
     @State private var showQRPopover = false
     /// Rendered off the main actor whenever the popover's URL changes.
     @State private var qrImage: NSImage?
@@ -73,6 +71,22 @@ struct MainWindow: View {
     /// Set when applying a preset changes `layoutMode`, so the mode's
     /// `onChange` keeps the preset's frames instead of resetting them.
     @State private var presetModeBeingApplied: LayoutMode?
+
+    // The layout lives in the app-wide `LayoutState` (live sync keeps it true
+    // while this window is closed); these read and write it under the names
+    // this view has always used.
+    private var layoutMode: LayoutMode {
+        get { layoutState.layoutMode }
+        nonmutating set { layoutState.layoutMode = newValue }
+    }
+    private var customFrames: [String: NormalizedRect] {
+        get { layoutState.customFrames }
+        nonmutating set { layoutState.customFrames = newValue }
+    }
+    private var selectedDisplayId: String? {
+        get { layoutState.selectedDisplayId }
+        nonmutating set { layoutState.selectedDisplayId = newValue }
+    }
 
     var body: some View {
         NavigationSplitView {
@@ -102,6 +116,7 @@ struct MainWindow: View {
             applyPreset(preset)
         }
         .onAppear {
+            liveSync.attach(windowManager: windowManager, layoutState: layoutState)
             windowManager.refreshDisplays()
             windowManager.refreshWindowList()
             localWSURL = Self.computeLocalWSURL()
@@ -117,14 +132,16 @@ struct MainWindow: View {
     @ViewBuilder
     private var detailContent: some View {
         let snapshot = layoutSnapshot
+        @Bindable var layoutState = layoutState
 
         VStack(spacing: 0) {
             // Layout + monitor row
             HStack(spacing: 12) {
                 LayoutPresetTabs(
-                    selectedMode: $layoutMode,
-                    selectedTemplate: $customTemplate,
-                    isDragToResizeEnabled: $isDragToResizeEnabled
+                    selectedMode: $layoutState.layoutMode,
+                    selectedTemplate: $layoutState.customTemplate,
+                    isDragToResizeEnabled: $isDragToResizeEnabled,
+                    isLiveSyncEnabled: $layoutState.isLiveSyncEnabled
                 )
                 // Picking a preset means "lay them out like this" — keeping the
                 // hand-dragged rects would make the preset look broken.
@@ -134,11 +151,24 @@ struct MainWindow: View {
                         return
                     }
                     customFrames.removeAll()
+                    // Live: picking a layout lays the windows out like it now.
+                    applyLiveIfEnabled(.layoutMode)
                 }
-                .onChange(of: customTemplate) { _, _ in customFrames.removeAll() }
+                .onChange(of: layoutState.customTemplate) { _, _ in
+                    customFrames.removeAll()
+                    applyLiveIfEnabled(.layoutMode)
+                }
+                // Live on (or a new display / window) seeds the preview from
+                // where the windows really are. It never moves them.
+                .onChange(of: layoutState.isLiveSyncEnabled) { _, _ in liveSync.windowListDidChange() }
+                .onChange(of: selectedDisplayId) { _, _ in liveSync.windowListDidChange() }
+                .onChange(of: snapshot.enabledIDs) { _, _ in liveSync.windowListDidChange() }
 
                 if !customFrames.isEmpty {
-                    Button("Reset sizes") { customFrames.removeAll() }
+                    Button("Reset sizes") {
+                        customFrames.removeAll()
+                        applyLiveIfEnabled(.resetSizes)
+                    }
                         .buttonStyle(.borderless)
                         .font(.caption)
                         .help("Discard hand-dragged window sizes and go back to the preset")
@@ -147,7 +177,7 @@ struct MainWindow: View {
                 Spacer()
 
                 MonitorSelector(
-                    selectedDisplayId: $selectedDisplayId
+                    selectedDisplayId: $layoutState.selectedDisplayId
                 )
             }
             .padding(.horizontal, 16)
@@ -162,9 +192,15 @@ struct MainWindow: View {
                 frames: snapshot.currentFrames,
                 layoutMode: layoutMode,
                 isDragToResizeEnabled: isDragToResizeEnabled,
-                customFrames: $customFrames,
+                customFrames: $layoutState.customFrames,
                 onReorder: { fromIndex, toIndex in
                     reorderWindows(from: fromIndex, to: toIndex)
+                },
+                onResizeEnded: { windowId in
+                    applyLiveIfEnabled(.previewResize, only: [windowId])
+                },
+                onInteractionChanged: { windowId in
+                    layoutState.interactingWindowId = windowId
                 }
             )
             .animation(layoutAnimation, value: layoutMode)
@@ -456,6 +492,7 @@ struct MainWindow: View {
         let displayWindows: [ManagedWindow]
         let enabledWindowCount: Int
         let currentFrames: [NormalizedRect]
+        let enabledIDs: [String]
     }
 
     private var layoutSnapshot: LayoutSnapshot {
@@ -465,31 +502,21 @@ struct MainWindow: View {
         return LayoutSnapshot(
             displayWindows: displayWindows,
             enabledWindowCount: displayWindows.count(where: \.isEnabled),
-            currentFrames: currentFrames
+            currentFrames: currentFrames,
+            enabledIDs: displayWindows.filter(\.isEnabled).map(\.id)
         )
     }
 
     private var selectedDisplay: WindowManager.DisplayInfo? {
-        if let id = selectedDisplayId {
-            return windowManager.displays.first { $0.id == id }
-        }
-        return windowManager.displays.first(where: { $0.isPrimary }) ?? windowManager.displays.first
-    }
-
-    private var displayWindows: [ManagedWindow] {
-        // With single display, skip filtering (coordinate system differences cause issues)
-        guard windowManager.displays.count > 1, let display = selectedDisplay else {
-            return orderedWindows
-        }
-        let displayWindowIds = Set(windowManager.windows(for: display).map(\.id))
-        return orderedWindows.filter { displayWindowIds.contains($0.id) }
+        layoutState.selectedDisplay(in: windowManager.displays)
     }
 
     /// One order, owned by WindowManager and written only through `setOrder`.
     /// The sidebar renders the same array, so a drag in either place moves the
-    /// window in both — and in the arrange slots.
-    private var orderedWindows: [ManagedWindow] {
-        windowManager.windows
+    /// window in both — and in the arrange slots. Display membership is
+    /// `ManagedWindow.displayID` (see `LayoutState.displayWindows`).
+    private var displayWindows: [ManagedWindow] {
+        layoutState.displayWindows(in: windowManager)
     }
 
     private var enabledWindows: [ManagedWindow] {
@@ -504,21 +531,7 @@ struct MainWindow: View {
     /// a size keeps that rect; the rest follow the preset. Without this the
     /// drag-to-resize toggle changed the picture and nothing else.
     private var currentFrames: [NormalizedRect] {
-        let preset: [NormalizedRect]
-        switch layoutMode {
-        case .custom:
-            preset = customTemplate.frames(for: enabledWindowCount)
-        default:
-            preset = LayoutCalculator.calculate(mode: layoutMode, windowCount: enabledWindowCount)
-        }
-
-        guard !customFrames.isEmpty else { return preset }
-        return enabledWindows.enumerated().map { index, window in
-            if let custom = customFrames[window.id] {
-                return LayoutResize.clampToDisplay(custom)
-            }
-            return index < preset.count ? preset[index] : NormalizedRect(x: 0, y: 0, width: 1, height: 1)
-        }
+        layoutState.currentFrames(for: enabledWindows)
     }
 
     // MARK: - Actions
@@ -527,10 +540,13 @@ struct MainWindow: View {
     /// read or written — overwriting an unreadable blob would destroy the
     /// presets it still holds.
     private func saveCurrentLayout(named name: String) -> Bool {
+        // Live frames are where the windows really are, whatever the tab
+        // says; a preset of the tab alone would not bring them back.
+        let mode: LayoutMode = layoutState.isLiveSyncEnabled && !customFrames.isEmpty ? .custom : layoutMode
         let preset = SavedLayoutPreset(
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-            mode: layoutMode,
-            customFrames: layoutMode == .custom ? customFrames : nil,
+            mode: mode,
+            customFrames: mode == .custom ? customFrames : nil,
             windowOrder: enabledWindows.map(\.id)
         )
         do {
@@ -555,7 +571,7 @@ struct MainWindow: View {
             layoutMode = preset.mode
         }
         customFrames = preset.mode == .custom ? (preset.customFrames ?? [:]) : [:]
-        arrangeWindows()
+        arrangeWindows(reason: .preset)
     }
 
     private func reorderWindows(from fromIndex: Int, to toIndex: Int) {
@@ -563,13 +579,34 @@ struct MainWindow: View {
         guard fromIndex >= 0, fromIndex < enabled.count,
               toIndex >= 0, toIndex < enabled.count else { return }
 
+        // Live: the two windows trade rects and move now, and only those two.
+        if layoutState.isLiveSyncEnabled {
+            if !liveSync.reorder(enabled[fromIndex].id, with: enabled[toIndex].id) {
+                reportAccessibilityDenied()
+            }
+            return
+        }
+
         // One write, one source. This used to swap `customOrder` and the live
         // `windows` array while the views rendered a third list, so a preview
         // drag looked like it did nothing.
         windowManager.swapOrder(enabled[fromIndex].id, with: enabled[toIndex].id)
     }
 
-    private func arrangeWindows() {
+    /// With Live on, apply the preview now (all enabled windows, or `only`
+    /// those). Off, the preview stays a plan until Arrange.
+    private func applyLiveIfEnabled(_ reason: LayoutApplyReason, only ids: Set<String>? = nil) {
+        guard layoutState.isLiveSyncEnabled, enabledWindowCount > 0 else { return }
+        if !liveSync.apply(ids, reason: reason) { reportAccessibilityDenied() }
+    }
+
+    /// Same alert Arrange raises: a live apply must not silently do nothing.
+    private func reportAccessibilityDenied() {
+        arrangeError = ArrangeOutcome.accessibilityDenied.message
+        showArrangeError = true
+    }
+
+    private func arrangeWindows(reason: LayoutApplyReason = .arrange) {
         // Target the display the user picked, converted into the top-left
         // origin space the Accessibility API speaks. This used to take
         // `NSScreen.main` — which is the *focused* screen, not the primary —
@@ -577,20 +614,15 @@ struct MainWindow: View {
         // display threw every window onto the primary at the wrong size.
         // `currentFrames` is empty only when `enabledWindows` is, so the
         // enabled count covers both.
+        // The frame → CG conversion (the display's visible frame, flipped by
+        // `WindowManager.layoutRect`) lives in `WindowManager.apply`.
         let enabled = enabledWindows
-        let frames = currentFrames
         let display = selectedDisplay
 
         // Arrange silently doing nothing is almost always a revoked
         // Accessibility grant. Say so, and offer the one click that fixes it.
         let outcome = ArrangeOutcome.evaluate(enabledCount: enabled.count, hasDisplay: display != nil) {
-            guard let display else { return false }
-            let screenFrame = windowManager.cgFrame(for: display)
-            var targetFrames: [String: CGRect] = [:]
-            for (index, window) in enabled.enumerated() where index < frames.count {
-                targetFrames[window.id] = frames[index].toCGRect(in: screenFrame)
-            }
-            return windowManager.arrangeWindows(frames: targetFrames)
+            liveSync.apply(nil, reason: reason)
         }
         arrangeError = outcome.message
         showArrangeError = outcome.message != nil

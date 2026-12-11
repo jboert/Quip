@@ -156,6 +156,15 @@ final class WindowManager {
     /// All currently tracked windows
     var windows: [ManagedWindow] = []
 
+    /// Live layout sync (LayoutApply.swift): the AX mover, swappable in tests
+    /// so they record calls instead of moving real windows, and the frames
+    /// Quip itself just applied, so their echoes are not read as user moves.
+    @ObservationIgnored var frameApplier: any WindowFrameApplying = AXWindowFrameApplier()
+    @ObservationIgnored var layoutEchoGuard = LayoutEchoGuard()
+    /// Called after every snapshot is applied (poll, refresh, post-apply).
+    /// `LiveLayoutSync` hangs its observer lifecycle and poll fallback here.
+    @ObservationIgnored var onSnapshotApplied: (@MainActor () -> Void)?
+
     /// Custom ordering of window IDs — preserved across refreshes
     var customOrder: [String] = []
 
@@ -575,6 +584,10 @@ final class WindowManager {
         /// (and the monitor name the phone treats as Mac identity) flip the
         /// moment the user clicked the second monitor.
         let isPrimary: Bool
+        /// `NSScreen.visibleFrame`: the frame minus the menu bar and Dock, in
+        /// the same bottom-left space as `frame`. The main window's layouts
+        /// fill this (`WindowManager.layoutRect(for:area:)`).
+        var visibleFrame: CGRect
     }
 
     // MARK: - Refresh Displays
@@ -586,7 +599,8 @@ final class WindowManager {
                 id: Self.displayID(of: screen, fallbackIndex: index),
                 name: screen.localizedName,
                 frame: screen.frame,
-                isPrimary: index == 0
+                isPrimary: index == 0,
+                visibleFrame: screen.visibleFrame
             )
         }
     }
@@ -1003,6 +1017,7 @@ final class WindowManager {
         }
         persistAutoColors(force: false)
         logReturnedWindows(returned, at: now)
+        onSnapshotApplied?()
     }
 
     /// One `websocket.log` line when held windows came back inside their grace,
@@ -1115,7 +1130,7 @@ final class WindowManager {
     /// origin — so a secondary display's rect has to be flipped or the windows
     /// land in the primary display's coordinate space. Pure and static so the
     /// arithmetic is testable without attaching monitors.
-    static func cgRect(forDisplayFrame frame: CGRect, primaryFrame: CGRect) -> CGRect {
+    nonisolated static func cgRect(forDisplayFrame frame: CGRect, primaryFrame: CGRect) -> CGRect {
         CGRect(x: frame.minX,
                y: primaryFrame.maxY - frame.maxY,
                width: frame.width,
@@ -1486,34 +1501,9 @@ final class WindowManager {
 
     // MARK: - Arrange Windows
 
-    /// Arrange enabled windows according to target frames.
-    /// `frames` maps window IDs to their desired CGRect.
-    @discardableResult
-    func arrangeWindows(frames: [String: CGRect]) -> Bool {
-        // Silent check — the prompting variant fires the Accessibility dialog
-        // EVERY call until granted, so a phone user spamming the arrange button
-        // got the dialog on every tap. The one-time prompt is done from
-        // `promptForAccessibilityIfNeeded()` at app launch.
-        guard AXIsProcessTrusted() else {
-            print("[WindowManager] Accessibility permission not granted — skipping arrange. Grant in System Settings → Privacy & Security → Accessibility.")
-            return false
-        }
-
-        print("[WindowManager] Arranging \(frames.count) windows")
-        for (windowId, targetFrame) in frames {
-            guard let window = windows.first(where: { $0.id == windowId }) else {
-                print("[WindowManager] Window \(windowId) not found")
-                continue
-            }
-            print("[WindowManager] Moving \(window.name) (pid=\(window.pid), wn=\(window.windowNumber)) to \(targetFrame)")
-            moveAndResize(pid: window.pid, windowNumber: window.windowNumber, to: targetFrame)
-        }
-        // Refresh to pick up new positions after a short delay
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [self] in
-            self.refreshWindowList()
-        }
-        return true
-    }
+    // Moving windows lives in LayoutApply.swift: `apply(frames:on:area:reason:)`
+    // is the one path every Arrange, preset, phone command and live preview
+    // gesture takes, with its Accessibility work off the main actor.
 
     /// Shows the Accessibility access dialog ONCE per session if the app
     /// doesn't already have permission. Call this early (e.g. from App init)
@@ -1521,79 +1511,6 @@ final class WindowManager {
     func promptForAccessibilityIfNeeded() {
         if AXIsProcessTrusted() { return }
         print("[WindowManager] Accessibility not granted. Enable in System Settings → Privacy & Security → Accessibility.")
-    }
-
-    // MARK: - AXUIElement Window Control
-
-    /// Move and resize a specific window using Accessibility API.
-    /// Matches the correct AX window by comparing current position/size
-    /// against the known CG bounds of the window.
-    private func moveAndResize(pid: pid_t, windowNumber: CGWindowID, to frame: CGRect) {
-        let appElement = AXUIElementCreateApplication(pid)
-
-        var windowsRef: CFTypeRef?
-        let attrResult = AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsRef)
-        guard attrResult == .success, let axWindows = windowsRef as? [AXUIElement] else {
-            print("[WindowManager] Failed to get AX windows for pid \(pid). Check Accessibility permission.")
-            return
-        }
-
-        // Find the managed window's current bounds so we can match the correct AX window
-        let managedWindow = windows.first { $0.pid == pid && $0.windowNumber == windowNumber }
-        let currentBounds = managedWindow?.bounds ?? .zero
-
-        // Find the best matching AX window by comparing positions
-        var bestMatch: AXUIElement?
-        var bestDistance: CGFloat = .infinity
-
-        for axWindow in axWindows {
-            // Get current AX position
-            var posRef: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(axWindow, kAXPositionAttribute as CFString, &posRef) == .success,
-                  let posValue = posRef else { continue }
-            var axPos = CGPoint.zero
-            AXValueGetValue(posValue as! AXValue, .cgPoint, &axPos)
-
-            // Get current AX size
-            var sizeRef: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(axWindow, kAXSizeAttribute as CFString, &sizeRef) == .success,
-                  let sizeValue = sizeRef else { continue }
-            var axSize = CGSize.zero
-            AXValueGetValue(sizeValue as! AXValue, .cgSize, &axSize)
-
-            // Distance from known CG bounds
-            let dx = axPos.x - currentBounds.origin.x
-            let dy = axPos.y - currentBounds.origin.y
-            let dw = axSize.width - currentBounds.width
-            let dh = axSize.height - currentBounds.height
-            let dist = sqrt(dx*dx + dy*dy + dw*dw + dh*dh)
-
-            if dist < bestDistance {
-                bestDistance = dist
-                bestMatch = axWindow
-            }
-        }
-
-        // If no position match, fall back to first window
-        guard let targetAXWindow = bestMatch ?? axWindows.first else { return }
-
-        // Set position
-        var position = CGPoint(x: frame.origin.x, y: frame.origin.y)
-        if let posValue = AXValueCreate(.cgPoint, &position) {
-            let posResult = AXUIElementSetAttributeValue(targetAXWindow, kAXPositionAttribute as CFString, posValue)
-            if posResult != .success {
-                print("[WindowManager] Failed to set position: \(posResult.rawValue)")
-            }
-        }
-
-        // Set size
-        var size = CGSize(width: frame.size.width, height: frame.size.height)
-        if let sizeValue = AXValueCreate(.cgSize, &size) {
-            let sizeResult = AXUIElementSetAttributeValue(targetAXWindow, kAXSizeAttribute as CFString, sizeValue)
-            if sizeResult != .success {
-                print("[WindowManager] Failed to set size: \(sizeResult.rawValue)")
-            }
-        }
     }
 
     // MARK: - Toggle Window

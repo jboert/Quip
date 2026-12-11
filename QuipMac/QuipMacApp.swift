@@ -140,6 +140,10 @@ enum ContentSettleOutcome: Sendable, Equatable {
 struct QuipMacApp: App {
     @NSApplicationDelegateAdaptor(QuipAppDelegate.self) private var appDelegate
     @State private var windowManager = WindowManager()
+    /// The main window's layout and its live sync with the real windows;
+    /// app-wide so the preview stays true while that window is closed.
+    @State private var layoutState = LayoutState()
+    @State private var liveLayoutSync = LiveLayoutSync()
     @State private var webSocketServer = WebSocketServer()
     @State private var bonjourAdvertiser = BonjourAdvertiser()
     @State private var terminalStateDetector = TerminalStateDetector()
@@ -303,6 +307,8 @@ private static let recentScrapeTTL: TimeInterval = 0.75
         WindowGroup {
             MainWindow()
                 .environment(windowManager)
+                .environment(layoutState)
+                .environment(liveLayoutSync)
                 .environment(webSocketServer)
                 .environment(bonjourAdvertiser)
                 .environment(terminalStateDetector)
@@ -843,6 +849,7 @@ private static let recentScrapeTTL: TimeInterval = 0.75
         claudeModeDetector.startMonitoring(keystrokeInjector: keystrokeInjector)
         windowManager.refreshDisplays()
         windowManager.refreshWindowList()
+        liveLayoutSync.attach(windowManager: windowManager, layoutState: layoutState)
         syncTrackedWindows()
         // One-time Accessibility prompt at launch. Without this, the phone's
         // arrange button used to fire the dialog on every tap — Spammed until
@@ -3128,12 +3135,13 @@ private static let recentScrapeTTL: TimeInterval = 0.75
         // coincide only for the primary display, so a secondary display's rect
         // MUST be flipped through `cgFrame(for:)` or the windows land in the
         // primary's coordinate space.
-        let screenFrame = windowManager.cgFrame(for: display)
-        var targetFrames: [String: CGRect] = [:]
+        // `apply` flips through `layoutRect(for:area:)`; `.full` keeps the
+        // phone's arrange on the display's whole frame, as before.
+        var targetFrames: [String: NormalizedRect] = [:]
         for (index, window) in enabled.enumerated() where index < frames.count {
-            targetFrames[window.id] = frames[index].toCGRect(in: screenFrame)
+            targetFrames[window.id] = frames[index]
         }
-        if !windowManager.arrangeWindows(frames: targetFrames) {
+        if !windowManager.apply(frames: targetFrames, on: display, area: .full, reason: .phone) {
             webSocketServer.broadcast(ErrorMessage(reason: "Grant Accessibility access to Quip in System Settings"))
             // Pop the Settings pane directly to the Accessibility list so the
             // user can grant in one click instead of hunting for it. Without

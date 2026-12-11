@@ -10,6 +10,11 @@ struct LayoutPreview: View {
     let isDragToResizeEnabled: Bool
     @Binding var customFrames: [String: NormalizedRect]
     var onReorder: ((_ fromIndex: Int, _ toIndex: Int) -> Void)?
+    /// A resize handle was released: the tile's final rect is in `customFrames`.
+    var onResizeEnded: ((_ windowId: String) -> Void)?
+    /// The window being dragged or resized here, or nil when the gesture ends.
+    /// Live sync ignores screen notifications for it meanwhile.
+    var onInteractionChanged: ((_ windowId: String?) -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dragState: DragState?
@@ -118,6 +123,7 @@ struct LayoutPreview: View {
                             // Find which tile the drag started in
                             if let idx = indexAt(point: value.startLocation, in: pb, windowCount: enabled.count) {
                                 dragState = DragState(fromIndex: idx, currentPoint: value.location)
+                                onInteractionChanged?(enabled[idx].id)
                             }
                         } else {
                             dragState?.currentPoint = value.location
@@ -129,6 +135,7 @@ struct LayoutPreview: View {
                                toIdx != ds.fromIndex {
                                 onReorder?(ds.fromIndex, toIdx)
                             }
+                            onInteractionChanged?(nil)
                         }
                         dragState = nil
                     }
@@ -176,12 +183,15 @@ struct LayoutPreview: View {
                                     handle: handle,
                                     original: effectiveFrame(for: window, at: index)
                                 )
+                                onInteractionChanged?(window.id)
                             }
                             applyResize(translation: value.translation, previewBounds: pb)
                         }
                         .onEnded { value in
                             applyResize(translation: value.translation, previewBounds: pb)
                             resizeState = nil
+                            onInteractionChanged?(nil)
+                            onResizeEnded?(window.id)
                         }
                 )
                 .accessibilityLabel("Resize \(window.name)")
