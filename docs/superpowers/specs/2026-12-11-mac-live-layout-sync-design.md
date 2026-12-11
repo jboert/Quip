@@ -257,3 +257,21 @@ the sections above, these win.
     frames, then applies the preset).
 13. `clampToDisplay` behaviour for windows hanging off an edge is accepted.
 14. Preview aspect ratio: out of scope.
+
+## Known costs (accepted at final review, 2026-12-11)
+
+- **One hung app delays all live sync.** Every live-layout AX read, write and
+  read-back runs on one serial queue, and each round trip to an app can wait
+  up to the 0.5 s messaging timeout. An app that stops answering therefore
+  holds up applies and settle reads for every other window behind it, by up
+  to 0.5 s per call to it, until it answers or quits. Nothing blocks the main
+  actor.
+- **Old custom presets land lower and shorter.** Presets saved before this
+  change were laid out in the display's full frame; they are now applied in
+  the visible frame (below the menu bar, beside the Dock), so their windows
+  sit about 25 pt lower and come out shorter by the menu bar's height (plus
+  the Dock's, when it is at the bottom).
+- **"Reset sizes" is nearly always visible with Live on.** Live mode gives
+  every enabled window on the display its own frame, and the button shows
+  whenever any window has one. With Live on it means "lay the windows out by
+  the selected preset now".
