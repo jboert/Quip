@@ -19,6 +19,10 @@ struct LayoutPreview: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dragState: DragState?
     @State private var resizeState: ResizeState?
+    /// True while any reorder or resize drag is live. Unlike `onEnded`, a
+    /// gesture state is reset when the gesture is CANCELLED too (window
+    /// deactivated, view torn down), so this is what ends the interaction.
+    @GestureState private var isGesturing = false
 
     private struct DragState {
         let fromIndex: Int
@@ -118,6 +122,7 @@ struct LayoutPreview: View {
             // installed outside it.
             .gesture(
                 isDragToResizeEnabled ? nil : DragGesture(minimumDistance: 5)
+                    .updating($isGesturing) { _, active, _ in active = true }
                     .onChanged { value in
                         if dragState == nil {
                             // Find which tile the drag started in
@@ -142,6 +147,16 @@ struct LayoutPreview: View {
             )
         }
         .padding(16)
+        .onChange(of: isGesturing) { _, active in
+            guard !active else { return }
+            onInteractionChanged?(nil)
+            // A cancelled drag never reaches onEnded; drop its leftovers after
+            // any onEnded in this pass has run, so a finished drag keeps them.
+            DispatchQueue.main.async {
+                dragState = nil
+                resizeState = nil
+            }
+        }
     }
 
     private var enabledWindows: [ManagedWindow] {
@@ -176,6 +191,7 @@ struct LayoutPreview: View {
                 .contentShape(Circle())
                 .gesture(
                     DragGesture(minimumDistance: 1)
+                        .updating($isGesturing) { _, active, _ in active = true }
                         .onChanged { value in
                             if resizeState == nil {
                                 resizeState = ResizeState(

@@ -111,6 +111,8 @@ struct MainWindow: View {
         .sheet(isPresented: $showSaveLayoutSheet) {
             saveLayoutSheet
         }
+        // A gesture cannot outlive its window; never leave a window ignored.
+        .onDisappear { layoutState.interactingWindowId = nil }
         .onReceive(NotificationCenter.default.publisher(for: .quipApplyLayoutPreset)) { note in
             guard let preset = note.object as? SavedLayoutPreset else { return }
             applyPreset(preset)
@@ -160,7 +162,7 @@ struct MainWindow: View {
                 }
                 // Live on (or a new display / window) seeds the preview from
                 // where the windows really are. It never moves them.
-                .onChange(of: layoutState.isLiveSyncEnabled) { _, _ in liveSync.windowListDidChange() }
+                .onChange(of: layoutState.isLiveSyncEnabled) { _, _ in liveSync.liveSyncToggled() }
                 .onChange(of: selectedDisplayId) { _, _ in liveSync.windowListDidChange() }
                 .onChange(of: snapshot.enabledIDs) { _, _ in liveSync.windowListDidChange() }
 

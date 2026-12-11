@@ -46,6 +46,12 @@ final class LiveLayoutSync {
     /// on the display an entry from its real bounds. Never moves a window.
     func windowListDidChange() {
         guard let windowManager, let layoutState else { return }
+        // A window that closed mid-gesture must not stay "in the preview's
+        // hands" and be ignored from then on.
+        if let held = layoutState.interactingWindowId,
+           !windowManager.windows.contains(where: { $0.id == held }) {
+            layoutState.interactingWindowId = nil
+        }
         guard layoutState.isLiveSyncEnabled,
               let display = layoutState.selectedDisplay(in: windowManager.displays) else {
             observer.stopAll()
@@ -78,8 +84,14 @@ final class LiveLayoutSync {
             // Observed apps report through the observer; the poll's snapshot
             // can be seconds older than what the observer read. And a window
             // Quip just moved is the apply's to report.
-            guard !observer.hasObserver(for: window.pid),
-                  !windowManager.layoutEchoGuard.isGuarded(window.id, now: now) else { continue }
+            guard !observer.hasObserver(for: window.pid) else { continue }
+            // Keep the old bounds while Quip's own move is in flight, so a
+            // real move in the same window is still seen once the guard ends
+            // (a move Quip made reads back as already shown: no change).
+            if windowManager.layoutEchoGuard.isGuarded(window.id, now: now) {
+                polled[window.id] = last
+                continue
+            }
             let displayID = single ? display.id : window.displayID
             if let next = LiveLayoutRules.applyingScreenFrame(
                 id: window.id, frame: window.bounds, displayID: displayID,
@@ -103,6 +115,13 @@ final class LiveLayoutSync {
             changed = true
         }
         if changed { layoutState.customFrames = frames }
+    }
+
+    /// Live switched on or off. Clears any gesture left hanging, then
+    /// seeds (on) or stops the observers (off).
+    func liveSyncToggled() {
+        layoutState?.interactingWindowId = nil
+        windowListDidChange()
     }
 
     private func handleSettled(_ settled: [WindowObserver.Settled]) {
@@ -157,7 +176,8 @@ final class LiveLayoutSync {
         let applied = windowManager.apply(frames: targets, on: display, area: .visible, reason: reason) {
             [weak layoutState] corrections in
             guard let layoutState, layoutState.isLiveSyncEnabled else { return }
-            for (id, real) in corrections {
+            // The tile under the cursor stays where the user is putting it.
+            for (id, real) in corrections where id != layoutState.interactingWindowId {
                 if let rect = LiveLayoutRules.normalized(real, in: area) { layoutState.customFrames[id] = rect }
             }
         }
