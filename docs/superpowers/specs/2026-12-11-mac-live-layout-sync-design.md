@@ -1,6 +1,6 @@
 # Mac layout preview ↔ real windows, live, both ways
 
-Date: 2026-12-11 · Status: draft, awaiting owner approval · Scope: QuipMac only
+Date: 2026-12-11 · Status: amended by lead decisions (see "Lead decisions" below, which win over anything above them) · Scope: QuipMac only
 
 ## Intent
 
@@ -129,9 +129,8 @@ anything. Icon-only per the compact-UI rule, with an accessibility label.
   display, convert its real frame to a `NormalizedRect` in that display and
   write `customFrames[id]`. `layoutMode` is left alone; `currentFrames`
   already lets `customFrames` override any mode.
-- **Order follows position:** if the moved window's centre now lies inside
-  another tile's slot, swap order the same way a preview reorder would, so the
-  sidebar numbers stay true. Otherwise order is unchanged.
+- ~~**Order follows position**~~ dropped (lead decision 4): screen events
+  never change the order.
 - **Moved to another display:** the window keeps its id, its `customFrames`
   entry is removed, and it drops out of this display's preview, the same as
   the existing off-display handling.
@@ -202,3 +201,59 @@ anything. Icon-only per the compact-UI rule, with an accessibility label.
   it meant something else, for example that two windows must never overlap
   when one is resized, that is a different rule: resizing one tile would push
   or shrink its neighbour. Not in this spec until confirmed.
+
+## Lead decisions (2026-12-11, binding)
+
+Adopted after review of this spec against the code. Where they disagree with
+the sections above, these win.
+
+1. Apply never trusts `ManagedWindow.bounds` (the stale 2 s poll) and never
+   falls back to the app's first AX window. The target is resolved from
+   `liveBounds(for:)` plus `resolveAXWindow`; ambiguous or no match is logged
+   (`LAYOUT_APPLY failed … reason="ax-match-…"`) and skipped.
+2. `customFrames`, `layoutMode` and `selectedDisplayId` (and the custom
+   template) move from `MainWindow` `@State` into an app-wide
+   `@Observable @MainActor LayoutState`, so screen → preview works with the
+   main window closed.
+3. A live reorder swaps the two windows' effective rects
+   (`customFrames[a] = rect(b)`, `customFrames[b] = rect(a)`), swaps order
+   for numbering, then applies both. Frames are keyed by id, so `swapOrder`
+   alone does nothing once frames are custom.
+4. In Live mode the preview is seeded from real bounds for every enabled
+   window on the display, so drawing no longer depends on order. "Order
+   follows position" is dropped: screen events never call
+   `swapOrder`/`setOrder` and never flip `usesManualOrder`.
+5. One coordinate space both ways: the display's `visibleFrame`, flipped
+   through `cgRect(forDisplayFrame:primaryFrame:)`, for frame → CG and
+   CG → frame. Main-window Arrange output therefore sits below the menu bar
+   (about 25 pt lower than before; accepted). Save Layout with Live frames in
+   a non-custom mode saves as `.custom` with the frames.
+6. Display membership and normalisation use `ManagedWindow.displayID` /
+   `DisplayGeometry` + `cgDisplayRects()`, not `windows(for:)` (wrong flip).
+   Unit test: a secondary display above the primary.
+7. Only preview-initiated applies (main window: gestures, Arrange, presets,
+   layout tab, Reset sizes) register expected frames. Phone and menu-bar
+   arranges register nothing; their results reach the preview as ordinary
+   screen moves. Their targeting stays as before (full display frame).
+8. AX write order: size, position, size. The guard compares the frame re-read
+   after settle, not per-notification frames. Screen → preview commits only
+   with the mouse button up (`NSEvent.pressedMouseButtons & 1 == 0`); otherwise
+   the settle is re-armed.
+9. An AX notification is mapped to a window by reading the element's frame
+   after settle and matching it against the live bounds of that pid's tracked
+   windows with `resolveAXWindow` tolerances; ambiguous is ignored.
+10. AX messaging timeout about 0.25–0.5 s on elements used. AX reads, writes
+    and read-back run on one serial queue; pid and window number are copied on
+    main first. The post-apply refresh uses the off-main fetch + apply pair the
+    poll uses, not main-thread `refreshWindowList()`.
+11. One `AXObserver` per pid on the application element:
+    `kAXWindowMovedNotification`, `kAXWindowResizedNotification`,
+    `kAXUIElementDestroyedNotification`. Reaped against the snapshot's pid set,
+    run-loop source removed on reap. Context reaches the long-lived manager
+    through `Unmanaged`; the callback uses `MainActor.assumeIsolated`.
+12. Live on (at launch or toggle-on) seeds frames from real bounds and never
+    moves windows. In Live mode, preview actions apply immediately: switching
+    layout tab or template, applying a preset, and "Reset sizes" (clears the
+    frames, then applies the preset).
+13. `clampToDisplay` behaviour for windows hanging off an edge is accepted.
+14. Preview aspect ratio: out of scope.
