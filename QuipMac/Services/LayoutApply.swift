@@ -295,8 +295,9 @@ extension WindowManager {
     /// Fetch the CG window list off the main actor, then apply it on main —
     /// the same pair the 2.0 s poll uses, without its AppleScript fetches.
     func refreshWindowListOffMain() {
+        let fetch = snapshotFetcher
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let snapshot = WindowManager.fetchWindowList()
+            guard let snapshot = fetch() else { return }
             Task { @MainActor in self?.applyWindowSnapshot(snapshot) }
         }
     }

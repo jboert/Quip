@@ -76,6 +76,8 @@ final class LiveLayoutSyncTests: XCTestCase {
     private func manager(windows ids: [String], applier: RecordingApplier) -> WindowManager {
         let wm = WindowManager(defaults: defaults)
         wm.frameApplier = applier
+        // Never read the real CG window list from a unit test.
+        wm.snapshotFetcher = { nil }
         wm.displays = [primaryDisplay()]
         wm.windows = ids.enumerated().map { window($1, number: CGWindowID($0 + 1)) }
         wm.setOrder(ids)
@@ -275,7 +277,7 @@ final class LiveLayoutSyncTests: XCTestCase {
         // Attach with Live off, then turn it on: the preview is the plain
         // five-column preset.
         state.isLiveSyncEnabled = false
-        let sync = LiveLayoutSync(observer: FakeObserver())
+        let sync = LiveLayoutSync(observer: FakeObserver(), isMouseDown: { false })
         sync.attach(windowManager: wm, layoutState: state)
         state.isLiveSyncEnabled = true
 
@@ -298,9 +300,52 @@ final class LiveLayoutSyncTests: XCTestCase {
         let wm = manager(windows: ["a"], applier: applier)
         let state = LayoutState(defaults: defaults)
         state.isLiveSyncEnabled = false
-        LiveLayoutSync(observer: FakeObserver()).attach(windowManager: wm, layoutState: state)
+        LiveLayoutSync(observer: FakeObserver(), isMouseDown: { false }).attach(windowManager: wm, layoutState: state)
         XCTAssertTrue(state.customFrames.isEmpty)
         XCTAssertTrue(applier.moves.isEmpty)
+    }
+
+    /// The poll fallback must not lose a real move made while Quip's own move
+    /// of the same window was guarded: it keeps the old bounds until the guard
+    /// ends, then sees the move.
+    func test_pollFallback_guardedWindow_keepsItsMoveForLater() {
+        let applier = RecordingApplier()
+        let wm = manager(windows: ["a"], applier: applier)
+        let state = LayoutState(defaults: defaults)
+        state.isLiveSyncEnabled = true
+        state.selectedDisplayId = "d1"
+        let sync = LiveLayoutSync(observer: FakeObserver(), isMouseDown: { false })
+        sync.attach(windowManager: wm, layoutState: state)
+        let area = wm.layoutRect(for: primaryDisplay(), area: .visible)
+        let moved = CGRect(x: area.minX + 100, y: area.minY + 100, width: 300, height: 200)
+
+        wm.layoutEchoGuard.expect("a", frame: .zero, now: Date())
+        wm.windows[0].bounds = moved
+        sync.windowListDidChange()
+        let whileGuarded = state.customFrames["a"].map { LiveLayoutRules.cgRect($0, in: area) }
+        XCTAssertFalse(LiveLayoutRules.edgesMatch(whileGuarded ?? .zero, moved))
+
+        wm.layoutEchoGuard = LayoutEchoGuard()   // the guard ran out
+        sync.windowListDidChange()
+        let after = state.customFrames["a"].map { LiveLayoutRules.cgRect($0, in: area) }
+        XCTAssertTrue(LiveLayoutRules.edgesMatch(after ?? .zero, moved, tolerance: 0.001))
+    }
+
+    func test_interactingWindow_isReleasedWhenItLeavesTheSnapshot() {
+        let applier = RecordingApplier()
+        let wm = manager(windows: ["a", "b"], applier: applier)
+        let state = LayoutState(defaults: defaults)
+        state.isLiveSyncEnabled = true
+        let sync = LiveLayoutSync(observer: FakeObserver(), isMouseDown: { false })
+        sync.attach(windowManager: wm, layoutState: state)
+        state.interactingWindowId = "b"
+        wm.windows.removeAll { $0.id == "b" }
+        sync.windowListDidChange()
+        XCTAssertNil(state.interactingWindowId)
+
+        state.interactingWindowId = "a"
+        sync.liveSyncToggled()
+        XCTAssertNil(state.interactingWindowId)
     }
 
     func test_layoutState_liveDefaultsOnAndPersists() {

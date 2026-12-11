@@ -24,8 +24,14 @@ final class LiveLayoutSync {
     /// fallback's "did it move" test.
     @ObservationIgnored private var lastPolled: [String: CGRect] = [:]
 
-    init(observer: any WindowObserving = WindowObserver.shared) {
+    /// Whether the primary mouse button is down. A seam so unit tests do not
+    /// read the real hardware state.
+    @ObservationIgnored private let isMouseDown: @MainActor () -> Bool
+
+    init(observer: any WindowObserving = WindowObserver.shared,
+         isMouseDown: @escaping @MainActor () -> Bool = { NSEvent.pressedMouseButtons & 1 != 0 }) {
         self.observer = observer
+        self.isMouseDown = isMouseDown
     }
 
     /// Idempotent: the app attaches at launch, the main window again on appear.
@@ -68,7 +74,7 @@ final class LiveLayoutSync {
         var frames = layoutState.customFrames
         var changed = false
         let now = Date()
-        let mouseDown = NSEvent.pressedMouseButtons & 1 != 0
+        let mouseDown = isMouseDown()
         let onDisplayIDs = Set(onDisplay.map(\.id))
         let single = windowManager.displays.count <= 1
         var polled: [String: CGRect] = [:]

@@ -161,6 +161,9 @@ final class WindowManager {
     /// Quip itself just applied, so their echoes are not read as user moves.
     @ObservationIgnored var frameApplier: any WindowFrameApplying = AXWindowFrameApplier()
     @ObservationIgnored var layoutEchoGuard = LayoutEchoGuard()
+    /// Where the post-apply refresh gets its window list. nil skips the
+    /// refresh: unit tests must never read the real CG window list.
+    @ObservationIgnored var snapshotFetcher: @Sendable () -> [RawWindowInfo]? = { WindowManager.fetchWindowList() }
     /// Called after every snapshot is applied (poll, refresh, post-apply).
     /// `LiveLayoutSync` hangs its observer lifecycle and poll fallback here.
     @ObservationIgnored var onSnapshotApplied: (@MainActor () -> Void)?
