@@ -25,10 +25,12 @@ struct LayoutPresetTabs: View {
 
                 // Live sync. On this always-visible row rather than beside
                 // Drag to Resize, which only shows in Custom mode: Live
-                // matters in every mode. Icon-only (compact UI).
+                // matters in every mode. Labelled, not icon-only: the bare
+                // icon was not recognisable as a switch (owner, 2026-12-11:
+                // "what is live … how to turn that on").
                 Toggle(isOn: $isLiveSyncEnabled) {
                     Label("Live", systemImage: "arrow.triangle.2.circlepath")
-                        .labelStyle(.iconOnly)
+                        .labelStyle(.titleAndIcon)
                 }
                 .toggleStyle(.button)
                 .accessibilityLabel("Live sync with real windows")
