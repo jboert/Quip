@@ -556,6 +556,9 @@ struct QuipApp: App {
                 // Probe every paired backend's socket on return; force-reconnect
                 // with reset backoff if the probe doesn't pong within 2s.
                 manager.resumeAll()
+                // Arming from willEnterForeground can fail before the app is
+                // active; try again now so the first press has its pre-roll.
+                volumeHandler.rearmIfMonitoring()
             }
         }
     }
@@ -1042,7 +1045,8 @@ struct QuipApp: App {
                         if let token = pushRegistration.deviceToken {
                             client.send(RegisterPushDeviceMessage(
                                 deviceToken: token,
-                                environment: pushRegistration.environment
+                                environment: pushRegistration.environment,
+                                bundleId: Bundle.main.bundleIdentifier
                             ))
                             // Also sync prefs so the Mac honors Pause etc. right
                             // away — avoids a window where the Mac pushes with

@@ -20,12 +20,15 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
 
-# This Mac's Quip-only QA simulator ("Quip-only QA (iPhone 17 Pro Max)"). It must
+# This Mac's Quip-only QA simulator ("Quip-only QA (iPhone 17 Pro Max, iOS
+# 27.0)"). Its predecessor D8C5154B went "unavailable" when the iOS 26.4 runtime
+# it was made on was removed (2026-12-08), and the iOS gate then died at
+# "Unable to find a device matching the provided destination". It must
 # hold nothing but Quip and never be paired with the Mac: the suite launches the
 # app as its test host, and a paired host once authenticated against the live
 # Mac and overwrote the owner's phone settings (2026-10-07). The old "Quip QA"
 # simulator is shared with another project's UI tests.
-MAC_SIM_UDID_DEFAULT="D8C5154B-7030-40BA-8443-F4F9EB27C725"
+MAC_SIM_UDID_DEFAULT="338581B4-99A7-462A-A2C5-3CAF6079C0B8"
 IOS_SIM_UDID="${QUIP_QA_SIM_UDID:-$MAC_SIM_UDID_DEFAULT}"
 
 mode="auto"
@@ -63,7 +66,7 @@ changed_files() {
 
 FILES="$(changed_files | sort -u)"
 SCOPES="$(printf '%s\n' "$FILES" | .github/scripts/changed-scopes.sh)"
-eval "$SCOPES"   # sets apple / rust / android
+eval "$SCOPES"   # sets apple / rust / android / windows
 
 # Apple splits further: QuipMac and QuipiOS are separate suites, and Shared/
 # compiles into BOTH so it has to run both.
@@ -75,7 +78,9 @@ if [ "$apple" = "true" ]; then
     else
         touched '^(QuipMac/|Shared/)' && run_mac=true
         touched '^(QuipiOS/|Shared/)' && run_ios=true
-        touched '^(Shared/|tools/)'   && run_harness=true
+        # QuipMac/ and QuipiOS/ too: the check-script guards read their
+        # sources and project.yml files (tools/run-check-script-tests.sh).
+        touched '^(Shared/|tools/|QuipMac/|QuipiOS/)' && run_harness=true
         # Q-90 — the watchdog ships in the Mac bundle but is tested by the harness.
         touched '^QuipMac/Resources/quip-watchdog\.sh$' && run_harness=true
         # A .github/ change is CI itself, which the scope script answers with
@@ -96,7 +101,7 @@ if [ "$apple" = "true" ]; then
     fi
 fi
 
-echo "── scopes: apple=$apple rust=$rust android=$android"
+echo "── scopes: apple=$apple rust=$rust android=$android windows=$windows"
 echo "── suites: harness=$run_harness mac=$run_mac ios=$run_ios"
 echo ""
 
@@ -122,7 +127,7 @@ if [ "$run_harness" = "true" ]; then
     [ "$?" -eq 0 ] || failures=$((failures + 1))
     echo ""
 else
-    note_skip "swiftc harness" "no Shared/ or tools/ change"
+    note_skip "swiftc harness" "no Shared/, QuipMac/, QuipiOS/ or tools/ change"
 fi
 
 # xcodegen writes the gitignored pbxproj on every run; each Xcode gate below
@@ -270,7 +275,17 @@ PY
 if [ "$run_ios" = "true" ]; then
     echo "── QuipiOS suite"
     ran=$((ran + 1))
-    if ios_generate; then
+    # A simulator dies with its runtime (D8C5154B did, 2026-12-08), and
+    # xcodebuild then says only "Unable to find a device matching the provided
+    # destination specifier". Say which simulator and what to do. No pipe into
+    # grep -q: see ios_generate.
+    available_sims="$(xcrun simctl list devices available 2>/dev/null || true)"
+    if [[ "$available_sims" != *"$IOS_SIM_UDID"* ]]; then
+        echo "error: simulator $IOS_SIM_UDID is not available (deleted, or its runtime was removed)."
+        echo "       Create one (xcrun simctl create) and pass QUIP_QA_SIM_UDID=<udid>,"
+        echo "       or update MAC_SIM_UDID_DEFAULT in tools/check.sh."
+        failures=$((failures + 1))
+    elif ios_generate; then
         # The generated project records Signing.xcconfig relative to QuipiOS/.
         # Keep Xcode's working directory anchored there as well. Capture first
         # and filter second: this makes the invoked command identical to the
@@ -292,6 +307,39 @@ if [ "$run_ios" = "true" ]; then
     echo ""
 else
     note_skip "QuipiOS suite" "no QuipiOS/ or Shared/ change"
+fi
+
+# Q-91 — the Windows host. Its portable core (protocol, server, rules) runs
+# and is tested here; it must also compile and lint for the Windows target.
+# The Win32 UI tests need a Windows desktop and run only in the Windows CI job,
+# so they are reported as skipped, never as green.
+if [ "$windows" = "true" ]; then
+    if ! command -v cargo >/dev/null 2>&1; then
+        note_skip "QuipWindows (cargo)" "cargo not installed"
+    elif ! rustup target list --installed 2>/dev/null | grep -qx 'x86_64-pc-windows-gnu' \
+        || ! command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
+        note_skip "QuipWindows (cargo)" "toolchain missing — rustup target add x86_64-pc-windows-gnu && brew install mingw-w64"
+    else
+        echo "── QuipWindows (cargo)"
+        ran=$((ran + 1))
+        win_log="$(mktemp -t quip-windows-check)"
+        (
+            cd "$ROOT/QuipWindows" &&
+            cargo fmt --check &&
+            cargo clippy --quiet --all-targets -- -D warnings &&
+            cargo clippy --quiet --target x86_64-pc-windows-gnu --all-targets -- -D warnings &&
+            cargo test --quiet
+        ) >"$win_log" 2>&1
+        win_status=$?
+        grep -E '^test result|FAILED|panicked|^error|^warning: unused' "$win_log" | head -20
+        if [ "$win_status" -ne 0 ]; then
+            failures=$((failures + 1))
+            echo "QuipWindows failed — full log: $win_log"
+            tail -20 "$win_log"
+        fi
+        echo ""
+    fi
+    note_skip "QuipWindows Win32 UI tests" "need a Windows desktop — run in the Windows CI job"
 fi
 
 # QuipLinux and QuipAndroid are not this machine's lane. Say so rather than

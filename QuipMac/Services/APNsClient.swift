@@ -9,10 +9,25 @@ enum APNsError: Error, Equatable {
     case missingKey
     case invalidKey(String)
     case badRequest(String)
-    case unregistered      // 410 / BadDeviceToken / Unregistered — drop the device
+    /// 410 / BadDeviceToken / Unregistered: drop the device. The HTTP status
+    /// and APNs `reason` ride along so the removal can be logged with its why.
+    case unregistered(status: Int, reason: String)
+    /// 400 DeviceTokenNotForTopic: the token is good, the topic (bundle id)
+    /// this Mac sent is wrong. Keep the device: deleting the registration only
+    /// hides a configuration error (the phone re-registers at once).
+    case deviceTokenNotForTopic(topic: String)
     case throttled         // 429 / 503 — retry later
     case serverError(Int)  // 5xx other than 503
     case unknown(Int, String)
+}
+
+extension APNsError {
+    /// Whether the device registration should be deleted after this failure.
+    /// Only the reasons that say the token itself is dead remove it.
+    var removesDevice: Bool {
+        if case .unregistered = self { return true }
+        return false
+    }
 }
 
 /// Token signed with the APNs auth key. APNs rejects JWTs older than 60
@@ -157,7 +172,8 @@ actor APNsClient {
         request.httpMethod = "POST"
         request.httpBody = body
         request.setValue("alert", forHTTPHeaderField: "apns-push-type")
-        request.setValue(bundleId, forHTTPHeaderField: "apns-topic")
+        let topic = Self.topic(for: device, configured: bundleId)
+        request.setValue(topic, forHTTPHeaderField: "apns-topic")
         request.setValue("10", forHTTPHeaderField: "apns-priority")
         request.setValue("bearer \(try currentJWT())", forHTTPHeaderField: "authorization")
         // apns-collapse-id: if a prior push for the same key hasn't been
@@ -186,30 +202,41 @@ actor APNsClient {
         guard let http = response as? HTTPURLResponse else {
             throw APNsError.unknown(-1, "non-HTTP response")
         }
-        switch http.statusCode {
-        case 200:
-            return
+        if http.statusCode == 200 { return }
+        // The topic this request was actually sent under, not the configured one.
+        let sentTopic = request.value(forHTTPHeaderField: "apns-topic") ?? bundleId
+        throw Self.mapFailure(status: http.statusCode, reason: Self.extractReason(from: data), topic: sentTopic)
+    }
+
+    /// The APNs topic for one device: the bundle id that device registered
+    /// with, else the one configured on this Mac. A token is only valid under
+    /// the bundle id of the app that asked for it, and only the phone knows
+    /// which that is.
+    nonisolated static func topic(for device: RegisteredPushDevice, configured: String) -> String {
+        device.bundleId ?? configured
+    }
+
+    /// Pure: APNs status + `reason` -> the error the caller sees. 403 is
+    /// usually InvalidProviderToken (bad JWT): surfaced so the Settings UI can
+    /// prompt the user to re-upload the .p8. The reason is kept, never the body.
+    nonisolated static func mapFailure(status: Int, reason: String, topic: String) -> APNsError {
+        switch status {
         case 400:
-            let reason = Self.extractReason(from: data)
-            if reason == "BadDeviceToken" || reason == "DeviceTokenNotForTopic" || reason == "Unregistered" {
-                throw APNsError.unregistered
+            if reason == "BadDeviceToken" || reason == "Unregistered" {
+                return .unregistered(status: status, reason: reason)
             }
-            throw APNsError.badRequest(reason)
+            if reason == "DeviceTokenNotForTopic" { return .deviceTokenNotForTopic(topic: topic) }
+            return .badRequest(reason)
         case 403:
-            // Usually InvalidProviderToken (bad JWT). Surface so the
-            // Settings UI can prompt the user to re-upload the .p8.
-            let reason = Self.extractReason(from: data)
-            throw APNsError.invalidKey(reason)
+            return .invalidKey(reason)
         case 410:
-            throw APNsError.unregistered
+            return .unregistered(status: status, reason: reason.isEmpty ? "Unregistered" : reason)
         case 429, 503:
-            if isRetry { throw APNsError.throttled }
-            throw APNsError.throttled
+            return .throttled
         case 500...599:
-            throw APNsError.serverError(http.statusCode)
+            return .serverError(status)
         default:
-            let reason = Self.extractReason(from: data)
-            throw APNsError.unknown(http.statusCode, reason)
+            return .unknown(status, reason)
         }
     }
 

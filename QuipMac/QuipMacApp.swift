@@ -140,6 +140,10 @@ enum ContentSettleOutcome: Sendable, Equatable {
 struct QuipMacApp: App {
     @NSApplicationDelegateAdaptor(QuipAppDelegate.self) private var appDelegate
     @State private var windowManager = WindowManager()
+    /// The main window's layout and its live sync with the real windows;
+    /// app-wide so the preview stays true while that window is closed.
+    @State private var layoutState = LayoutState()
+    @State private var liveLayoutSync = LiveLayoutSync()
     @State private var webSocketServer = WebSocketServer()
     @State private var bonjourAdvertiser = BonjourAdvertiser()
     @State private var terminalStateDetector = TerminalStateDetector()
@@ -237,6 +241,10 @@ private static let recentScrapeTTL: TimeInterval = 0.75
     @State private var lastQAFilterLogAt: [ObjectIdentifier: (Date, Int)] = [:]
     /// Last window the phone client selected — only this one gets TTS synthesis
     @State private var clientSelectedWindowId: String? = nil
+    /// Carries the phone's selection across restarts of this app, so pushes
+    /// for the selected window do not stop until the phone is opened again.
+    @State private var phoneSelectionMemory = PhoneSelectionMemory()
+    @State private var loggedDroppedSelection = false
     /// Windows that must see a "busy" state (Claude processing) before the next
     /// waiting_for_input can fire TTS. Set when STT is received, cleared when
     /// we see Claude actually start processing. Prevents stale-response readback.
@@ -299,6 +307,8 @@ private static let recentScrapeTTL: TimeInterval = 0.75
         WindowGroup {
             MainWindow()
                 .environment(windowManager)
+                .environment(layoutState)
+                .environment(liveLayoutSync)
                 .environment(webSocketServer)
                 .environment(bonjourAdvertiser)
                 .environment(terminalStateDetector)
@@ -839,6 +849,7 @@ private static let recentScrapeTTL: TimeInterval = 0.75
         claudeModeDetector.startMonitoring(keystrokeInjector: keystrokeInjector)
         windowManager.refreshDisplays()
         windowManager.refreshWindowList()
+        liveLayoutSync.attach(windowManager: windowManager, layoutState: layoutState)
         syncTrackedWindows()
         // One-time Accessibility prompt at launch. Without this, the phone's
         // arrange button used to fire the dialog on every tap — Spammed until
@@ -1117,6 +1128,7 @@ private static let recentScrapeTTL: TimeInterval = 0.75
         case .ok: return "the read actually succeeded"
         case .failed: return "the content read failed (suspect a revoked Automation/Accessibility grant)"
         case .sessionGone: return "the iTerm2 session id is not in iTerm's session tree (stale session map, NOT permissions)"
+        case .appNotRunning: return "the terminal app is not running, so there was nothing to read (NOT permissions)"
         }
     }
 
@@ -1186,6 +1198,8 @@ private static let recentScrapeTTL: TimeInterval = 0.75
                               + "(stale session map, NOT permissions)"
                     case .failed:
                         why = "the content read failed"
+                    case .appNotRunning:
+                        why = "the terminal app is not running, so there was nothing to read"
                     case .ok:
                         why = "reads succeeded but the buffer was empty"
                     }
@@ -1531,7 +1545,7 @@ private static let recentScrapeTTL: TimeInterval = 0.75
                 id: display.id,
                 name: display.name,
                 isPrimary: display.isPrimary,
-                aspect: rect.height > 0 ? rect.width / rect.height : 1,
+                aspect: DisplayGeometry.aspect(of: rect),
                 spanFrame: DisplayGeometry.spanFrame(of: rect, in: span)
             )
         }
@@ -1541,7 +1555,7 @@ private static let recentScrapeTTL: TimeInterval = 0.75
             primaryRect: primaryRect,
             primaryName: primary?.name ?? "Display 1",
             primaryAspect: primaryRect.height > 0 ? Double(primaryRect.width / primaryRect.height) : nil,
-            spanAspect: span.height > 0 ? span.width / span.height : nil,
+            spanAspect: DisplayGeometry.spanAspect(of: span),
             spaces: windowManager.spaces
         )
     }
@@ -2205,6 +2219,9 @@ private static let recentScrapeTTL: TimeInterval = 0.75
                             case .failed:
                                 KokoroTTSDebug.log("request_content read failed for \(wid)")
                                 redacted = "[Quip could not read this window — check Automation/Accessibility permissions for Quip]"
+                            case .appNotRunning:
+                                KokoroTTSDebug.log("request_content terminal app not running for \(wid)")
+                                redacted = "[Quip could not read this window: \(termApp.rawValue) is not running on the Mac]"
                             case .sessionGone:
                                 KokoroTTSDebug.log("request_content session gone for \(wid)")
                                 redacted = "[Quip lost track of this iTerm2 session — it should recover on its own in a moment]"
@@ -2414,7 +2431,8 @@ private static let recentScrapeTTL: TimeInterval = 0.75
         case "register_push_device":
             if let msg = MessageCoder.decode(RegisterPushDeviceMessage.self, from: data) {
                 appendPushDiagnostic("register_push_device: \(msg.deviceToken.prefix(8)) env=\(msg.environment)")
-                pushNotificationService.registerDevice(token: msg.deviceToken, environment: msg.environment)
+                pushNotificationService.registerDevice(token: msg.deviceToken, environment: msg.environment,
+                                                       bundleId: msg.bundleId)
             }
 
         case "push_preferences":
@@ -2518,7 +2536,21 @@ private static let recentScrapeTTL: TimeInterval = 0.75
             // without emitting a line: chunks decoding again mid-session is not
             // news, and an ".info recovered" here would be pure noise.
             _ = Self.audioChunkGate.evaluate(msg.sessionId.uuidString, cause: nil)
-            whisperService?.ingest(msg)
+            if let whisperService {
+                whisperService.ingest(msg)
+            } else if msg.seq == 0 {
+                // No service: WhisperKit is still loading or its setup failed.
+                // The audio is dropped here, and until 2026-12-08 silently.
+                let state: String
+                switch whisperStatusStore.state {
+                case .preparing: state = "preparing"
+                case .downloading: state = "downloading"
+                case .ready: state = "ready"
+                case .failed: state = "failed"
+                }
+                appendWhisperDiagnostic(
+                    WhisperDictationService.noServiceLogLine(sessionId: msg.sessionId, state: state))
+            }
 
         default:
             break
@@ -2659,8 +2691,13 @@ private static let recentScrapeTTL: TimeInterval = 0.75
             var lastError: Error?
             for name in WhisperModelLadder.models {
                 do {
-                    loaded = try await WhisperKit(WhisperKitConfig(model: name, downloadBase: modelBase))
-                    appendWhisperDiagnostic("model=\(name) loaded")
+                    // Loads the model here, not at the first dictation: see
+                    // `WhisperKitTranscriber.kitConfig`.
+                    let loadStart = Date()
+                    loaded = try await WhisperKit(
+                        WhisperKitTranscriber.kitConfig(model: name, downloadBase: modelBase))
+                    appendWhisperDiagnostic("model=\(name) loaded "
+                        + "load_ms=\(Int((Date().timeIntervalSince(loadStart) * 1000).rounded()))")
                     break
                 } catch {
                     lastError = error
@@ -2671,7 +2708,10 @@ private static let recentScrapeTTL: TimeInterval = 0.75
                 throw lastError ?? CocoaError(.featureUnsupported)
             }
             let transcriber = WhisperKitTranscriber(kit: kit)
-            self.whisperService = WhisperDictationService(transcriber: transcriber) { msg in
+            self.whisperService = WhisperDictationService(
+                transcriber: transcriber,
+                log: { appendWhisperDiagnostic($0) }
+            ) { msg in
                 // Hop back to Main to use the existing broadcast helper.
                 DispatchQueue.main.async {
                     if let m = msg as? TranscriptResultMessage {
@@ -3095,12 +3135,13 @@ private static let recentScrapeTTL: TimeInterval = 0.75
         // coincide only for the primary display, so a secondary display's rect
         // MUST be flipped through `cgFrame(for:)` or the windows land in the
         // primary's coordinate space.
-        let screenFrame = windowManager.cgFrame(for: display)
-        var targetFrames: [String: CGRect] = [:]
+        // `apply` flips through `layoutRect(for:area:)`; `.full` keeps the
+        // phone's arrange on the display's whole frame, as before.
+        var targetFrames: [String: NormalizedRect] = [:]
         for (index, window) in enabled.enumerated() where index < frames.count {
-            targetFrames[window.id] = frames[index].toCGRect(in: screenFrame)
+            targetFrames[window.id] = frames[index]
         }
-        if !windowManager.arrangeWindows(frames: targetFrames) {
+        if !windowManager.apply(frames: targetFrames, on: display, area: .full, reason: .phone) {
             webSocketServer.broadcast(ErrorMessage(reason: "Grant Accessibility access to Quip in System Settings"))
             // Pop the Settings pane directly to the Accessibility list so the
             // user can grant in one click instead of hunting for it. Without
@@ -3976,7 +4017,7 @@ private static let recentScrapeTTL: TimeInterval = 0.75
                     // (self-heal landed mid-window) must not be reported gone.
                     lastReadWasSessionGone = true
                     return ""
-                case .failed:
+                case .failed, .appNotRunning:
                     lastReadWasSessionGone = false
                     return ""
                 }
@@ -4164,6 +4205,23 @@ private static let recentScrapeTTL: TimeInterval = 0.75
                 let pid = shellPidForWindow(window)
                 terminalStateDetector.trackWindow(window.id, shellPid: pid, tty: window.iterm2Tty)
             }
+        }
+        // The selection is memory-only on the phone's side of the wire: after a
+        // restart of this app it is nil and every push skips
+        // `selection_mismatch`. Take back the one remembered from before the
+        // restart, once, if that window of that process is still here. Not a
+        // `select_window`: nothing is raised or focused on the Mac.
+        let remembered = phoneSelectionMemory.reconcile(
+            current: clientSelectedWindowId,
+            windows: Dictionary(windowManager.windows.map { ($0.id, $0.pid) },
+                                uniquingKeysWith: { first, _ in first }))
+        if remembered != clientSelectedWindowId {
+            appendPushDiagnostic("clientSelectedWindowId restored after restart — \(remembered ?? "nil")")
+            clientSelectedWindowId = remembered
+        }
+        if let dropped = phoneSelectionMemory.droppedCandidate, !loggedDroppedSelection {
+            loggedDroppedSelection = true
+            appendPushDiagnostic("clientSelectedWindowId not restored after restart — \(dropped)")
         }
         // Also ensure the phone-selected window is tracked, even if not
         // user-enabled — otherwise the detector never polls it and

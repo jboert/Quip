@@ -480,13 +480,12 @@ struct MenuBarView: View {
 
         let outcome = ArrangeOutcome.evaluate(enabledCount: enabled.count, hasDisplay: display != nil) {
             guard let display else { return false }
-            // Top-left origin space for the AX calls — see WindowManager.cgFrame.
-            let screenFrame = windowManager.cgFrame(for: display)
-            var targetFrames: [String: CGRect] = [:]
+            // The display's whole frame, as before — see WindowManager.layoutRect.
+            var targetFrames: [String: NormalizedRect] = [:]
             for (index, window) in enabled.enumerated() where index < frames.count {
-                targetFrames[window.id] = frames[index].toCGRect(in: screenFrame)
+                targetFrames[window.id] = frames[index]
             }
-            return windowManager.arrangeWindows(frames: targetFrames)
+            return windowManager.apply(frames: targetFrames, on: display, area: .full, reason: .menuBar)
         }
         arrangeError = outcome.message
     }

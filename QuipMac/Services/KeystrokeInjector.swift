@@ -345,7 +345,7 @@ final class KeystrokeInjector {
             // which is how every keystroke quietly landed in the wrong pane
             // for months. Walk the tabs explicitly.
             script = """
-            tell application "iTerm2"
+            tell application id "com.googlecode.iterm2"
                 set quipFound to false
                 repeat with aWindow in windows
                     tell aWindow
@@ -464,7 +464,7 @@ final class KeystrokeInjector {
             // (same shape as sendText) to flip selection, then activate
             // iTerm2 process and send Cmd+V via System Events.
             let script = """
-            tell application "iTerm2"
+            tell application id "com.googlecode.iterm2"
                 set quipFound to false
                 repeat with aWindow in windows
                     tell aWindow
@@ -612,7 +612,7 @@ final class KeystrokeInjector {
         let escapedId = escapeForAppleScriptStatic(iterm2SessionId)
         let returnCmd = pressReturn ? "\n                    key code 36" : ""
         return """
-        tell application "iTerm2"
+        tell application id "com.googlecode.iterm2"
             set quipFound to false
             repeat with aWindow in windows
                 tell aWindow
@@ -744,7 +744,7 @@ final class KeystrokeInjector {
             // Walks window → tab → session (same reason as sendText: iTerm2's
             // AppleScript rejects the `sessions of w` shortcut).
             let script = """
-            tell application "iTerm2"
+            tell application id "com.googlecode.iterm2"
                 set quipFound to false
                 repeat with aWindow in windows
                     tell aWindow
@@ -1115,7 +1115,7 @@ final class KeystrokeInjector {
         let modSuffix = modifiers.isEmpty ? "" : " using {\(modifiers.joined(separator: ", "))}"
 
         let script = """
-        tell application "iTerm2"
+        tell application id "com.googlecode.iterm2"
             set quipFound to false
             repeat with aWindow in windows
                 tell aWindow
@@ -1179,7 +1179,7 @@ final class KeystrokeInjector {
 
         case .iterm2:
             script = """
-            tell application "iTerm2"
+            tell application id "com.googlecode.iterm2"
                 activate
                 create window with default profile
                 tell current session of current window
@@ -1230,7 +1230,7 @@ final class KeystrokeInjector {
         let scriptSafeComposed = escapeForAppleScript(composed)
 
         let script = """
-        tell application "iTerm2"
+        tell application id "com.googlecode.iterm2"
             activate
             create window with default profile
             tell current session of current window
@@ -1275,7 +1275,7 @@ final class KeystrokeInjector {
 
         let escapedName = escapeForAppleScript(windowName)
         let script = """
-        tell application "iTerm2"
+        tell application id "com.googlecode.iterm2"
             try
                 repeat with w in windows
                     if name of w is "\(escapedName)" then
@@ -1311,6 +1311,11 @@ final class KeystrokeInjector {
         /// window → tab → session tree (or we had none). Points at the session
         /// map, not at permissions.
         case sessionGone
+        /// The terminal app itself is not running (or has not finished
+        /// launching), so there is nothing to read and no script was sent —
+        /// `tell application` would have LAUNCHED it. Not `.sessionGone`: that
+        /// drives the session-heal path, and there is no session map to heal.
+        case appNotRunning
     }
 
     /// Emitted by the iTerm2 read script when the session walk completes without
@@ -1344,7 +1349,23 @@ final class KeystrokeInjector {
     /// instead of the visible screen (`contents`). Only the phone's
     /// `request_content` read wants it (GH #37); detectors keep reading the
     /// screen. iTerm2's `contents` already includes scrollback.
-    nonisolated func readContentDetailed(terminalApp: TerminalApp, cgWindowNumber: CGWindowID = 0, iterm2SessionId: String? = nil, fullHistory: Bool = false) -> ContentRead {
+    ///
+    /// `isRunning` / `run` are injectable so a test can assert that no script
+    /// is sent when the terminal is not running (Q-98): this runs every 2s per
+    /// tracked window and `tell application` launches a target that is not up.
+    nonisolated func readContentDetailed(
+        terminalApp: TerminalApp,
+        cgWindowNumber: CGWindowID = 0,
+        iterm2SessionId: String? = nil,
+        fullHistory: Bool = false,
+        isRunning: (String) -> Bool = WindowManager.isAppRunning(bundleId:),
+        run: (String) -> AppleScriptRunner.Output = { AppleScriptRunner.run($0, cached: true) }
+    ) -> ContentRead {
+        // Before the switch, so an iTerm2 with no session id reports "not
+        // running" rather than "session gone".
+        if terminalApp != .claudeDesktop, !isRunning(terminalApp.bundleIdentifier) {
+            return .appNotRunning
+        }
         let script: String
         switch terminalApp {
         case .claudeDesktop:
@@ -1381,7 +1402,7 @@ final class KeystrokeInjector {
             // window → tab → session — see sendText for why the shortcut
             // `sessions of w` can't be used here.
             script = """
-            tell application "iTerm2"
+            tell application id "com.googlecode.iterm2"
                 repeat with aWindow in windows
                     tell aWindow
                         repeat with aTab in tabs
@@ -1405,7 +1426,7 @@ final class KeystrokeInjector {
             """
         }
 
-        let result = AppleScriptRunner.run(script, cached: true)
+        let result = run(script)
         if result.failed { return .failed }
         guard let raw = result.stringValue else { return .failed }
         // Checked against the raw output, before trimming/redaction, so neither

@@ -10,10 +10,20 @@ struct LayoutPreview: View {
     let isDragToResizeEnabled: Bool
     @Binding var customFrames: [String: NormalizedRect]
     var onReorder: ((_ fromIndex: Int, _ toIndex: Int) -> Void)?
+    /// A resize handle was released, or a tile was dropped on empty space:
+    /// the tile's final rect is in `customFrames`.
+    var onResizeEnded: ((_ windowId: String) -> Void)?
+    /// The window being dragged or resized here, or nil when the gesture ends.
+    /// Live sync ignores screen notifications for it meanwhile.
+    var onInteractionChanged: ((_ windowId: String?) -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dragState: DragState?
     @State private var resizeState: ResizeState?
+    /// True while any reorder or resize drag is live. Unlike `onEnded`, a
+    /// gesture state is reset when the gesture is CANCELLED too (window
+    /// deactivated, view torn down), so this is what ends the interaction.
+    @GestureState private var isGesturing = false
 
     private struct DragState {
         let fromIndex: Int
@@ -113,11 +123,13 @@ struct LayoutPreview: View {
             // installed outside it.
             .gesture(
                 isDragToResizeEnabled ? nil : DragGesture(minimumDistance: 5)
+                    .updating($isGesturing) { _, active, _ in active = true }
                     .onChanged { value in
                         if dragState == nil {
                             // Find which tile the drag started in
                             if let idx = indexAt(point: value.startLocation, in: pb, windowCount: enabled.count) {
                                 dragState = DragState(fromIndex: idx, currentPoint: value.location)
+                                onInteractionChanged?(enabled[idx].id)
                             }
                         } else {
                             dragState?.currentPoint = value.location
@@ -125,20 +137,46 @@ struct LayoutPreview: View {
                     }
                     .onEnded { value in
                         if let ds = dragState {
-                            if let toIdx = indexAt(point: value.location, in: pb, windowCount: enabled.count),
-                               toIdx != ds.fromIndex {
+                            let toIdx = indexAt(point: value.location, in: pb, windowCount: enabled.count)
+                            if let toIdx, toIdx != ds.fromIndex {
+                                // Dropped on another tile: the two swap.
                                 onReorder?(ds.fromIndex, toIdx)
+                            } else if toIdx == nil, ds.fromIndex < enabled.count,
+                                      ds.fromIndex < frames.count, pb.width > 0, pb.height > 0 {
+                                // Dropped on empty space: the window moves
+                                // there, same size (applied now with Live on).
+                                let window = enabled[ds.fromIndex]
+                                customFrames[window.id] = LiveLayoutRules.moved(
+                                    effectiveFrame(for: window, at: ds.fromIndex),
+                                    dx: Double(value.translation.width / pb.width),
+                                    dy: Double(value.translation.height / pb.height)
+                                )
+                                onResizeEnded?(window.id)
                             }
+                            onInteractionChanged?(nil)
                         }
                         dragState = nil
                     }
             )
         }
         .padding(16)
+        .onChange(of: isGesturing) { _, active in
+            guard !active else { return }
+            onInteractionChanged?(nil)
+            // A cancelled drag never reaches onEnded; drop its leftovers after
+            // any onEnded in this pass has run, so a finished drag keeps them.
+            DispatchQueue.main.async {
+                dragState = nil
+                resizeState = nil
+            }
+        }
     }
 
+    /// Same set `LayoutState.enabledWindows` lays out: enabled and on
+    /// screen. Indices here are handed to `onReorder`, so the two lists must
+    /// agree or a drag picks the wrong window.
     private var enabledWindows: [ManagedWindow] {
-        windows.filter(\.isEnabled)
+        windows.filter { $0.isEnabled && $0.isOnVisibleScreen }
     }
 
     // MARK: - Drag to resize
@@ -169,6 +207,7 @@ struct LayoutPreview: View {
                 .contentShape(Circle())
                 .gesture(
                     DragGesture(minimumDistance: 1)
+                        .updating($isGesturing) { _, active, _ in active = true }
                         .onChanged { value in
                             if resizeState == nil {
                                 resizeState = ResizeState(
@@ -176,12 +215,15 @@ struct LayoutPreview: View {
                                     handle: handle,
                                     original: effectiveFrame(for: window, at: index)
                                 )
+                                onInteractionChanged?(window.id)
                             }
                             applyResize(translation: value.translation, previewBounds: pb)
                         }
                         .onEnded { value in
                             applyResize(translation: value.translation, previewBounds: pb)
                             resizeState = nil
+                            onInteractionChanged?(nil)
+                            onResizeEnded?(window.id)
                         }
                 )
                 .accessibilityLabel("Resize \(window.name)")

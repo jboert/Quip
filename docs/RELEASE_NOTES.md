@@ -1,3 +1,69 @@
+# Release Notes — eb-branch → 2026-12-11 (Mac live layout)
+
+Mac-only batch (`65128c1..1015ea6`). No `Shared/` or iOS change: rebuild the
+Mac only. Installed and running on the owner's Mac as 1.6.0 (build 1869,
+`1015ea6`). Earlier notes follow below.
+
+## Features
+
+### Live layout: the Mac preview and the real windows move together
+- **Live switch** (`↻ Live`, beside the layout modes, on by default, kept
+  across launches). On: a preview change moves the real windows when the drag
+  ends, and moving a real window moves its tile about 0.5 s after the mouse
+  is released. Off: the preview is a plan until **Arrange**, as before.
+- **Drag a tile to empty space** and the window moves there at the same
+  size, kept on the display. **Drop a tile on another** and the two windows
+  swap places and sizes. Resize handles (Custom → Drag to Resize) move the
+  real window on release.
+- **Arrange with Live on** lays the windows out by the selected layout
+  (Columns, Rows, Grid, Custom). Picking a layout, applying a preset, or
+  Reset sizes applies at once.
+- **Read-back:** when an app refuses the exact size (iTerm's cell grid,
+  minimum sizes) the preview shows where the window really landed.
+- Screen moves never change the window order and never move another window,
+  so two windows cannot chase each other.
+
+### Under the hood
+- One move path, `WindowManager.apply(frames:on:area:reason:)`, used by
+  Arrange, presets, the preview, the menu-bar Arrange and the phone's
+  arrange. Accessibility calls run off the main thread on one serial queue
+  with a 0.5 s timeout.
+- `WindowObserver`: one `AXObserver` per app (window moved / resized),
+  settled after 250 ms with the mouse up; the 2 s poll covers apps without
+  one. `LayoutState` holds the layout app-wide, so sync works with the main
+  window closed.
+- New log `~/Library/Logs/Quip/layout.log`: `LAYOUT_APPLY failed …` per
+  window that could not be moved, `LAYOUT_OBSERVE failed …` per app left to
+  the poll. Successes are not logged.
+
+## Fixes
+- **Windows jammed into part of the screen.** An enabled window on another
+  desktop or minimized took a layout slot it could never fill, so five
+  visible windows got ten 344 pt columns on the right half of a 3440 pt
+  display. Only on-screen windows get a slot now (`ebdbcfb`). This predated
+  the live layout work.
+- **Moves no longer grab the wrong window.** Applies match each window by its
+  live position, size and title and skip (with a log line) when unsure; the
+  old fallback moved the app's first window. Affects the menu-bar and phone
+  arrange too.
+
+## Behaviour changes to know
+- Main-window layouts use the display's visible area (below the menu bar,
+  beside the Dock): windows land about 25 pt lower than before, and older
+  saved custom presets come out slightly lower and shorter.
+- With Live on, "Reset sizes" shows almost all the time (every window has
+  its own frame).
+- One hung app slows all live moves (shared queue, 0.5 s per call to it).
+
+## Not yet verified on hardware
+Real-window → tile timing for iTerm2 and Terminal, iTerm cell snapping
+against the 2 pt tolerance, a preview drag cancelled mid-way, and a drag onto
+a second display. Unit-tested only (1521 Mac tests green).
+
+Spec: `docs/superpowers/specs/2026-12-11-mac-live-layout-sync-design.md`.
+
+---
+
 # Release Notes — eb-branch → 2026-10-09
 
 For Jakob. Summarizes what eb-branch adds since the last push (`e5ed6ee`,

@@ -413,6 +413,13 @@ final class WebSocketClient {
     var whisperStatus: WhisperState = .preparing
     /// Mac returned the final transcript for a session.
     var onTranscriptResult: ((UUID, String, String?) -> Void)?
+    #if DEBUG
+    /// Test seam, nil in the app and absent from Release builds: when set,
+    /// audio chunks go here instead of the socket, so a test can stand in for
+    /// the Mac (`PTTRapidPressHarnessTests`, `RemoteChunkDeliveryTests`).
+    /// Return false to act as a client with no socket.
+    var audioChunkSink: ((AudioChunkMessage) -> Bool)?
+    #endif
     /// Mac returned a diagnostics bundle (zip of the three logs + system
     /// info). Wired by ConnectionDiagnosticsSheet to drop the zip in
     /// Documents and open a UIActivityViewController.
@@ -1126,14 +1133,30 @@ final class WebSocketClient {
 
     /// Serialize and send an audio chunk. Safe to call from any thread;
     /// uses the same URLSessionWebSocketTask.send path as other outbound messages.
-    func sendAudioChunk(_ msg: AudioChunkMessage) {
+    /// False when the chunk was dropped here: no socket at this moment, or
+    /// it could not be encoded. The caller counts these (`phone.log`
+    /// `unsent=`), because a dropped chunk is speech the Mac never hears.
+    ///
+    /// `onSendError` runs, on an arbitrary queue, when a chunk that was
+    /// handed to the socket fails afterwards (the socket was reset under it):
+    /// such a chunk counted as sent but never left the phone.
+    @discardableResult
+    func sendAudioChunk(_ msg: AudioChunkMessage,
+                        onSendError: (@Sendable () -> Void)? = nil) -> Bool {
+        #if DEBUG
+        if let audioChunkSink {
+            return audioChunkSink(msg)
+        }
+        #endif
         guard let data = MessageCoder.encode(msg),
-              let task = webSocketTask else { return }
+              let task = webSocketTask else { return false }
         task.send(.data(data)) { err in
             if let err {
                 NSLog("[WebSocketClient] audio chunk send failed: %@", err.localizedDescription)
+                onSendError?()
             }
         }
+        return true
     }
 
     // MARK: - Private

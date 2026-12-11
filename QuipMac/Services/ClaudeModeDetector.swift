@@ -75,7 +75,18 @@ final class ClaudeModeDetector {
     var pollingInterval: TimeInterval = 2.0
 
     private var pollTimer: Timer?
-    private let pollQueue = DispatchQueue(label: "quip.claude-mode-poll", qos: .utility)
+    private let pollQueue = DispatchQueue(label: "quip.claude-mode-poll", qos: .utility,
+                                          autoreleaseFrequency: .workItem)
+
+    /// One pass at a time. The timer fires every 2s whether or not the last
+    /// pass has finished, and a pass is one AppleScript read per tracked window
+    /// behind every other script in the app. With nine iTerm2 windows a pass ran
+    /// past 2s, so passes queued without bound (about 90 deep after 9 minutes),
+    /// each read windows from a snapshot minutes old, keystrokes waited behind
+    /// them, and the thread never idled to drain its autorelease pool
+    /// (2026-12-08). The window poll has had the same gate since it moved onto
+    /// the shared script queue; this poll did not.
+    private let passGate = PollPassGate()
 
     /// Set of (windowId, terminalApp, windowNumber, iterm2SessionId) tuples to poll.
     /// Populated by the app (QuipMacApp.swift) via setTrackedWindows() each poll cycle.
@@ -113,8 +124,13 @@ final class ClaudeModeDetector {
     }
 
     private func pollOnce(keystrokeInjector: KeystrokeInjector) {
+        // Skip this tick while the last pass is still reading: it publishes
+        // when it lands, and the next tick is 2s away.
+        guard passGate.begin() else { return }
+        let gate = passGate
         let snapshot = tracked
         pollQueue.async { [weak self] in
+            defer { gate.end() }
             guard let self else { return }
             var results: [(String, ClaudeMode?)] = []
             var reads: [(String, String)] = []
@@ -159,5 +175,29 @@ final class ClaudeModeDetector {
                 }
             }
         }
+    }
+}
+
+/// A slot one poll pass holds from start to finish. `begin()` is false while a
+/// pass holds it, and the caller then skips its tick instead of queueing
+/// another pass behind the running one. Locked, because the pass ends on the
+/// poll queue and the next tick asks on main.
+final class PollPassGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var inFlight = false
+
+    /// Claim the slot. False when a pass is still running.
+    func begin() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if inFlight { return false }
+        inFlight = true
+        return true
+    }
+
+    func end() {
+        lock.lock()
+        defer { lock.unlock() }
+        inFlight = false
     }
 }

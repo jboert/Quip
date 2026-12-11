@@ -281,6 +281,26 @@ final class HardwareButtonHandler {
         }
     }
 
+    /// Whether volume-button PTT is live: the volume observer is installed.
+    var isMonitoring: Bool { volumeObservation != nil }
+
+    /// Call when the app becomes active. Asks for the microphone again if PTT
+    /// is live; `SpeechService.arm()` does nothing when it is already armed.
+    ///
+    /// Why. 10 of 34 dictations on 2026-12-09 had `ptt preroll buffers=0`
+    /// (no audio from before the press reached the Mac), and those 10 were
+    /// the ones whose start the Mac missed. 7 of them were the first press
+    /// after returning to the app, where `resumeAfterBackground` arms from
+    /// `willEnterForeground`, before the app is active. That an arm fails
+    /// there is inferred, not logged; the one `ptt arm failed` seen
+    /// (07:52:54Z) was at a launch, which `SpeechService.arm()` now retries
+    /// itself. This hook covers the return path, and an engine that stopped
+    /// while armed.
+    func rearmIfMonitoring() {
+        guard isMonitoring else { return }
+        onArm?()
+    }
+
     func stopMonitoring() {
         volumeObservation?.invalidate()
         volumeObservation = nil

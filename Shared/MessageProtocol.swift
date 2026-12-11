@@ -1277,11 +1277,18 @@ struct RegisterPushDeviceMessage: Codable, Sendable {
     let type: String
     let deviceToken: String
     let environment: String
+    /// The bundle id of the app that owns this token: the APNs topic the Mac
+    /// must send it under. Optional: a phone build from before 2026-12-08
+    /// does not send it, and the Mac then uses the bundle id from its own
+    /// Settings. Without it a phone built under any bundle id other than the
+    /// Mac's configured one had every push rejected `DeviceTokenNotForTopic`.
+    let bundleId: String?
 
-    init(deviceToken: String, environment: String) {
+    init(deviceToken: String, environment: String, bundleId: String? = nil) {
         self.type = "register_push_device"
         self.deviceToken = deviceToken
         self.environment = environment
+        self.bundleId = bundleId
     }
 }
 
