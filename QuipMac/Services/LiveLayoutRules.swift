@@ -9,6 +9,16 @@ import CoreGraphics
 import Foundation
 
 enum LiveLayoutRules {
+    /// The per-window frames an Arrange press should keep. With Live on they
+    /// are seeded from where the windows already are, so keeping them made
+    /// Arrange re-apply the current (possibly jammed) placement and move
+    /// nothing; Arrange then means "lay out by the selected layout". With
+    /// Live off they are the user's own hand-dragged plan and stay.
+    static func framesForArrange(customFrames: [String: NormalizedRect],
+                                 isLive: Bool) -> [String: NormalizedRect] {
+        isLive ? [:] : customFrames
+    }
+
     /// A real frame within this many points of a target, on every edge, is
     /// "the same frame". Starting point from the spec; tune on hardware.
     static let edgeTolerance: CGFloat = 2

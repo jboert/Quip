@@ -7,6 +7,23 @@ import XCTest
 @MainActor
 final class LiveLayoutSyncTests: XCTestCase {
 
+    // MARK: - Arrange re-tiles in Live mode
+
+    /// In Live mode every window's frame is seeded from where it really is,
+    /// so an Arrange that kept those frames re-applied the jammed layout and
+    /// nothing moved (owner, 2026-12-11: "the windows are jammed"). Arrange
+    /// with Live on lays the windows out by the selected layout.
+    func test_arrangeWithLiveOn_dropsSeededFrames() {
+        let seeded = ["a": NormalizedRect(x: 0.5, y: 0, width: 0.1, height: 1)]
+        XCTAssertTrue(LiveLayoutRules.framesForArrange(customFrames: seeded, isLive: true).isEmpty)
+    }
+
+    /// With Live off the frames are the user's own plan, so Arrange keeps them.
+    func test_arrangeWithLiveOff_keepsHandDraggedFrames() {
+        let planned = ["a": NormalizedRect(x: 0.5, y: 0, width: 0.1, height: 1)]
+        XCTAssertEqual(LiveLayoutRules.framesForArrange(customFrames: planned, isLive: false).keys.sorted(), ["a"])
+    }
+
     // MARK: - Fixtures
 
     /// Records what an apply asked for instead of calling Accessibility.

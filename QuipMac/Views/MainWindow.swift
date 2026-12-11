@@ -243,6 +243,10 @@ struct MainWindow: View {
     private var toolbarContent: some ToolbarContent {
         ToolbarItem(placement: .primaryAction) {
             Button {
+                customFrames = LiveLayoutRules.framesForArrange(
+                    customFrames: customFrames,
+                    isLive: layoutState.isLiveSyncEnabled
+                )
                 arrangeWindows()
             } label: {
                 HStack(spacing: 6) {
