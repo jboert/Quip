@@ -19,6 +19,15 @@ enum LiveLayoutRules {
         isLive ? [:] : customFrames
     }
 
+    /// A tile dropped on empty space: same size, origin shifted by the drag
+    /// (in normalized units), kept on the display.
+    static func moved(_ rect: NormalizedRect, dx: Double, dy: Double) -> NormalizedRect {
+        var r = rect
+        r.x = min(max(rect.x + dx, 0), max(1 - rect.width, 0))
+        r.y = min(max(rect.y + dy, 0), max(1 - rect.height, 0))
+        return r
+    }
+
     /// A real frame within this many points of a target, on every edge, is
     /// "the same frame". Starting point from the spec; tune on hardware.
     static let edgeTolerance: CGFloat = 2

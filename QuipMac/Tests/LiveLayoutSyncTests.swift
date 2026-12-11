@@ -37,6 +37,26 @@ final class LiveLayoutSyncTests: XCTestCase {
         XCTAssertEqual(state.currentFrames(for: state.enabledWindows(in: wm)).count, 2)
     }
 
+    // MARK: - Dropping a tile on empty space moves the window there
+
+    /// A tile dropped on empty space keeps its size and moves by the drag.
+    func test_moved_keepsSizeAndShiftsOrigin() {
+        let r = LiveLayoutRules.moved(NormalizedRect(x: 0.5, y: 0, width: 0.1, height: 1), dx: -0.4, dy: 0)
+        XCTAssertEqual(r.x, 0.1, accuracy: 1e-9)
+        XCTAssertEqual(r.y, 0, accuracy: 1e-9)
+        XCTAssertEqual(r.width, 0.1, accuracy: 1e-9)
+        XCTAssertEqual(r.height, 1, accuracy: 1e-9)
+    }
+
+    /// A drop past the edge stops at the edge instead of pushing the window
+    /// off the display.
+    func test_moved_staysOnDisplay() {
+        let r = LiveLayoutRules.moved(NormalizedRect(x: 0.5, y: 0.5, width: 0.2, height: 0.4), dx: 0.9, dy: -0.9)
+        XCTAssertEqual(r.x, 0.8, accuracy: 1e-9)
+        XCTAssertEqual(r.y, 0, accuracy: 1e-9)
+        XCTAssertEqual(r.width, 0.2, accuracy: 1e-9)
+    }
+
     // MARK: - Fixtures
 
     /// Records what an apply asked for instead of calling Accessibility.
