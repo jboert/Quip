@@ -19,12 +19,12 @@ import Observation
 final class LiveLayoutSync {
     @ObservationIgnored private weak var windowManager: WindowManager?
     @ObservationIgnored private var layoutState: LayoutState?
-    @ObservationIgnored private let observer: WindowObserver
+    @ObservationIgnored private let observer: any WindowObserving
     /// Each enabled window's bounds at the previous snapshot, for the poll
     /// fallback's "did it move" test.
     @ObservationIgnored private var lastPolled: [String: CGRect] = [:]
 
-    init(observer: WindowObserver = .shared) {
+    init(observer: any WindowObserving = WindowObserver.shared) {
         self.observer = observer
     }
 
@@ -35,7 +35,6 @@ final class LiveLayoutSync {
         self.layoutState = layoutState
         windowManager.onSnapshotApplied = { [weak self] in self?.windowListDidChange() }
         observer.onSettled = { [weak self] settled in self?.handleSettled(settled) }
-        observer.onWindowDestroyed = { [weak windowManager] in windowManager?.refreshWindowListOffMain() }
         windowListDidChange()
     }
 

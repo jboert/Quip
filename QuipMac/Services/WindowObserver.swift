@@ -5,7 +5,8 @@ import AppKit
 import ApplicationServices
 
 /// One `AXObserver` per watched app, on the application element, listening
-/// for window moved / resized / destroyed. A mouse drag fires dozens of
+/// for window moved / resized. (No destroyed notification: on the application
+/// element it does not fire for a window closing; the snapshot covers closes.) A mouse drag fires dozens of
 /// notifications; they only restart a settle timer, and once the app has been
 /// quiet for `LiveLayoutRules.settleDelay` (and the mouse button is up) the
 /// notified elements are read once, off the main actor, and matched to the
@@ -16,8 +17,19 @@ import ApplicationServices
 ///
 /// A single long-lived instance: the C callback reaches it through an
 /// unretained pointer, which is only sound because it never goes away.
+/// What `LiveLayoutSync` needs from the observer, so tests can hand it a fake
+/// instead of a second real instance (whose unretained callback pointer could
+/// dangle).
 @MainActor
-final class WindowObserver {
+protocol WindowObserving: AnyObject {
+    var onSettled: (@MainActor ([WindowObserver.Settled]) -> Void)? { get set }
+    func track(_ windows: [WindowObserver.Tracked], livePids: Set<pid_t>)
+    func stopAll()
+    func hasObserver(for pid: pid_t) -> Bool
+}
+
+@MainActor
+final class WindowObserver: WindowObserving {
     static let shared = WindowObserver()
 
     /// A window to report on, copied off `ManagedWindow` on the main actor.
@@ -36,7 +48,6 @@ final class WindowObserver {
     }
 
     var onSettled: (@MainActor ([Settled]) -> Void)?
-    var onWindowDestroyed: (@MainActor () -> Void)?
 
     private struct PidObserver {
         let observer: AXObserver
@@ -67,7 +78,10 @@ final class WindowObserver {
     private var pendingElements: [pid_t: [AXUIElement]] = [:]
     private var settleGeneration: [pid_t: Int] = [:]
 
-    init() {}
+    /// Private: the C callback holds an UNRETAINED pointer to the instance,
+    /// so only the immortal `shared` may ever register an observer. Tests use
+    /// a fake behind `WindowObserving`.
+    private init() {}
 
     func hasObserver(for pid: pid_t) -> Bool { observers[pid] != nil }
 
@@ -137,17 +151,16 @@ final class WindowObserver {
     /// Runs on the AX queue. AddNotification is a round trip to the app.
     nonisolated private static func makeObserver(pid: pid_t, refBits: Int) -> Creation {
         var created: AXObserver?
-        let status = AXObserverCreate(pid, { _, element, notification, refcon in
+        let status = AXObserverCreate(pid, { _, element, _, refcon in
             guard let refcon else { return }
             let manager = Unmanaged<WindowObserver>.fromOpaque(refcon).takeUnretainedValue()
             var pid: pid_t = 0
             AXUIElementGetPid(element, &pid)
-            let destroyed = CFEqual(notification, kAXUIElementDestroyedNotification as CFString)
             nonisolated(unsafe) let element = element
             // The run-loop source is on the main run loop (install), so this
             // callback is on the main thread.
             MainActor.assumeIsolated {
-                manager.note(element: element, pid: pid, destroyed: destroyed)
+                manager.note(element: element, pid: pid)
             }
         }, &created)
         guard status == .success, let observer = created else {
@@ -162,7 +175,6 @@ final class WindowObserver {
         func ok(_ error: AXError) -> Bool { error == .success || error == .notificationAlreadyRegistered }
         let moved = add(kAXWindowMovedNotification)
         let resized = add(kAXWindowResizedNotification)
-        _ = add(kAXUIElementDestroyedNotification)
         guard ok(moved) || ok(resized) else {
             return .failed("AXObserverAddNotification moved=\(moved.rawValue) resized=\(resized.rawValue)")
         }
@@ -171,12 +183,8 @@ final class WindowObserver {
 
     // MARK: - Notifications
 
-    private func note(element: AXUIElement, pid: pid_t, destroyed: Bool) {
+    private func note(element: AXUIElement, pid: pid_t) {
         guard observers[pid] != nil else { return }
-        if destroyed {
-            onWindowDestroyed?()
-            return
-        }
         var elements = pendingElements[pid] ?? []
         if !elements.contains(where: { CFEqual($0, element) }), elements.count < 16 {
             elements.append(element)

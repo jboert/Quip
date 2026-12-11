@@ -26,6 +26,17 @@ final class LiveLayoutSyncTests: XCTestCase {
         var moves: [[WindowMoveTarget]] { lock.withLock { recorded } }
     }
 
+    /// Stands in for `WindowObserver.shared`: records what it was asked to
+    /// watch and never registers a real AX observer.
+    private final class FakeObserver: WindowObserving {
+        var onSettled: (@MainActor ([WindowObserver.Settled]) -> Void)?
+        var tracked: [[WindowObserver.Tracked]] = []
+        var observedPids: Set<pid_t> = []
+        func track(_ windows: [WindowObserver.Tracked], livePids: Set<pid_t>) { tracked.append(windows) }
+        func stopAll() {}
+        func hasObserver(for pid: pid_t) -> Bool { observedPids.contains(pid) }
+    }
+
     private static let suiteName = "com.quip.mac.tests.live-layout"
     private var defaults: UserDefaults!
 
@@ -261,10 +272,10 @@ final class LiveLayoutSyncTests: XCTestCase {
         let wm = manager(windows: ids, applier: applier)
         let state = LayoutState(defaults: defaults)
         state.selectedDisplayId = "d1"
-        // Attach with Live off so no observer is made for the fake pid, then
-        // turn it on: the preview is the plain five-column preset.
+        // Attach with Live off, then turn it on: the preview is the plain
+        // five-column preset.
         state.isLiveSyncEnabled = false
-        let sync = LiveLayoutSync(observer: WindowObserver())
+        let sync = LiveLayoutSync(observer: FakeObserver())
         sync.attach(windowManager: wm, layoutState: state)
         state.isLiveSyncEnabled = true
 
@@ -287,7 +298,7 @@ final class LiveLayoutSyncTests: XCTestCase {
         let wm = manager(windows: ["a"], applier: applier)
         let state = LayoutState(defaults: defaults)
         state.isLiveSyncEnabled = false
-        LiveLayoutSync(observer: WindowObserver()).attach(windowManager: wm, layoutState: state)
+        LiveLayoutSync(observer: FakeObserver()).attach(windowManager: wm, layoutState: state)
         XCTAssertTrue(state.customFrames.isEmpty)
         XCTAssertTrue(applier.moves.isEmpty)
     }
