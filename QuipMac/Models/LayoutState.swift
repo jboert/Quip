@@ -72,20 +72,35 @@ final class LayoutState {
     /// a size keeps that rect; the rest follow the preset. Without this the
     /// drag-to-resize toggle changed the picture and nothing else.
     func currentFrames(for enabled: [ManagedWindow]) -> [NormalizedRect] {
-        let preset: [NormalizedRect]
-        switch layoutMode {
-        case .custom:
-            preset = customTemplate.frames(for: enabled.count)
-        default:
-            preset = LayoutCalculator.calculate(mode: layoutMode, windowCount: enabled.count)
-        }
-
+        let preset = presetFrames(count: enabled.count)
         guard !customFrames.isEmpty else { return preset }
         return enabled.enumerated().map { index, window in
             if let custom = customFrames[window.id] {
                 return LayoutResize.clampToDisplay(custom)
             }
             return index < preset.count ? preset[index] : NormalizedRect(x: 0, y: 0, width: 1, height: 1)
+        }
+    }
+
+    /// True when the preview still looks like the selected mode: every
+    /// window sits in its slot (within `LiveLayoutRules.modeMatchTolerance`).
+    /// With Live on the frames are where the windows really are, so after a
+    /// real window was moved by hand the tab said "Columns" over a picture
+    /// that was not columns (handoff 2026-12-11: "the mode picker lies").
+    func previewMatchesMode(for enabled: [ManagedWindow]) -> Bool {
+        guard !customFrames.isEmpty else { return true }
+        let preset = presetFrames(count: enabled.count)
+        let shown = currentFrames(for: enabled)
+        guard preset.count == shown.count else { return false }
+        return zip(preset, shown).allSatisfy { LiveLayoutRules.rectsMatch($0, $1) }
+    }
+
+    private func presetFrames(count: Int) -> [NormalizedRect] {
+        switch layoutMode {
+        case .custom:
+            return customTemplate.frames(for: count)
+        default:
+            return LayoutCalculator.calculate(mode: layoutMode, windowCount: count)
         }
     }
 }

@@ -19,6 +19,32 @@ enum LiveLayoutRules {
         isLive ? [:] : customFrames
     }
 
+    /// What a click on a layout tab means. While the preview no longer
+    /// matches the mode, no tab shows as selected, so a click on the mode the
+    /// state already holds would change nothing and lay out nothing; it is a
+    /// re-apply instead.
+    enum ModePick: Equatable {
+        case switchTo(LayoutMode)
+        case reapply
+    }
+
+    static func pick(_ picked: LayoutMode, current: LayoutMode) -> ModePick {
+        picked == current ? .reapply : .switchTo(picked)
+    }
+
+    /// How far (normalized, per edge) a window may sit from its layout slot
+    /// and still count as in it. iTerm snaps to its cell grid and apps keep
+    /// minimum sizes, so the read-back frame is rarely exact; 0.01 is about
+    /// 14 pt on a 1440 pt display, well under a visible re-arrangement.
+    static let modeMatchTolerance = 0.01
+
+    static func rectsMatch(_ a: NormalizedRect, _ b: NormalizedRect,
+                           tolerance: Double = modeMatchTolerance) -> Bool {
+        abs(a.x - b.x) <= tolerance && abs(a.y - b.y) <= tolerance
+            && abs((a.x + a.width) - (b.x + b.width)) <= tolerance
+            && abs((a.y + a.height) - (b.y + b.height)) <= tolerance
+    }
+
     /// A tile dropped on empty space: same size, origin shifted by the drag
     /// (in normalized units), kept on the display.
     static func moved(_ rect: NormalizedRect, dx: Double, dy: Double) -> NormalizedRect {

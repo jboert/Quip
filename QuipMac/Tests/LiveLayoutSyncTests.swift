@@ -37,6 +37,63 @@ final class LiveLayoutSyncTests: XCTestCase {
         XCTAssertEqual(state.currentFrames(for: state.enabledWindows(in: wm)).count, 2)
     }
 
+    // MARK: - The mode picker shows a mode only while the preview matches it
+
+    /// With Live on, the preview shows where the windows really are. After a
+    /// real window was moved by hand the tab still said "Columns" over a
+    /// non-column picture (handoff 2026-12-11: "the mode picker lies").
+    func test_matchesMode_noHandFrames_isTrue() {
+        let wm = manager(windows: ["a", "b"], applier: RecordingApplier())
+        let state = LayoutState(defaults: defaults)
+        XCTAssertTrue(state.previewMatchesMode(for: state.enabledWindows(in: wm)))
+    }
+
+    func test_matchesMode_framesEqualToTheLayout_isTrue() {
+        let wm = manager(windows: ["a", "b"], applier: RecordingApplier())
+        let state = LayoutState(defaults: defaults)
+        let enabled = state.enabledWindows(in: wm)
+        let columns = LayoutCalculator.calculate(mode: .columns, windowCount: 2)
+        state.customFrames = ["a": columns[0], "b": columns[1]]
+        XCTAssertTrue(state.previewMatchesMode(for: enabled))
+    }
+
+    /// iTerm snaps to its cell grid, so a window a few points off its column
+    /// still reads as that column.
+    func test_matchesMode_withinTolerance_isTrue() {
+        let wm = manager(windows: ["a", "b"], applier: RecordingApplier())
+        let state = LayoutState(defaults: defaults)
+        let columns = LayoutCalculator.calculate(mode: .columns, windowCount: 2)
+        var snapped = columns[1]
+        snapped.width -= 0.004
+        state.customFrames = ["a": columns[0], "b": snapped]
+        XCTAssertTrue(state.previewMatchesMode(for: state.enabledWindows(in: wm)))
+    }
+
+    func test_matchesMode_windowMovedByHand_isFalse() {
+        let wm = manager(windows: ["a", "b"], applier: RecordingApplier())
+        let state = LayoutState(defaults: defaults)
+        let columns = LayoutCalculator.calculate(mode: .columns, windowCount: 2)
+        state.customFrames = ["a": columns[0], "b": NormalizedRect(x: 0.2, y: 0.1, width: 0.5, height: 0.6)]
+        XCTAssertFalse(state.previewMatchesMode(for: state.enabledWindows(in: wm)))
+    }
+
+    /// The same picture is Columns, not Rows.
+    func test_matchesMode_otherMode_isFalse() {
+        let wm = manager(windows: ["a", "b"], applier: RecordingApplier())
+        let state = LayoutState(defaults: defaults)
+        let columns = LayoutCalculator.calculate(mode: .columns, windowCount: 2)
+        state.customFrames = ["a": columns[0], "b": columns[1]]
+        state.layoutMode = .rows
+        XCTAssertFalse(state.previewMatchesMode(for: state.enabledWindows(in: wm)))
+    }
+
+    /// Picking the mode the tab already holds re-lays the windows out, so it
+    /// must drop the hand frames; picking another mode just switches.
+    func test_pickMode_sameModeWhileMoved_isReapply() {
+        XCTAssertEqual(LiveLayoutRules.pick(.columns, current: .columns), .reapply)
+        XCTAssertEqual(LiveLayoutRules.pick(.rows, current: .columns), .switchTo(.rows))
+    }
+
     // MARK: - Dropping a tile on empty space moves the window there
 
     /// A tile dropped on empty space keeps its size and moves by the drag.

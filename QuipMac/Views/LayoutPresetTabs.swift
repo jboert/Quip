@@ -8,20 +8,53 @@ struct LayoutPresetTabs: View {
     @Binding var selectedTemplate: CustomLayoutTemplate
     @Binding var isDragToResizeEnabled: Bool
     @Binding var isLiveSyncEnabled: Bool
+    /// False while the preview no longer looks like `selectedMode` (Live on,
+    /// a real window moved by hand): no segment is highlighted, so the
+    /// picker does not claim a layout the screen is not in.
+    var showsModeSelected: Bool = true
+    /// A click on the mode `selectedMode` already holds while it shows as
+    /// unselected: lay the windows out by it again.
+    var onReapplyMode: () -> Void = {}
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Optional so "none highlighted" can be drawn. Writes go through
+    /// `LiveLayoutRules.pick`: a same-mode click would not change
+    /// `selectedMode`, so nothing would observe it.
+    private var pickerSelection: Binding<LayoutMode?> {
+        Binding(
+            get: { showsModeSelected ? selectedMode : nil },
+            set: { picked in
+                guard let picked else { return }
+                switch LiveLayoutRules.pick(picked, current: selectedMode) {
+                case .reapply: onReapplyMode()
+                case .switchTo(let mode): selectedMode = mode
+                }
+            }
+        )
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 // Primary mode selector
-                Picker("Layout", selection: $selectedMode) {
+                Picker("Layout", selection: pickerSelection) {
                     ForEach(LayoutMode.allCases) { mode in
                         Label(mode.label, systemImage: mode.icon)
-                            .tag(mode)
+                            .tag(Optional(mode))
                     }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
+                .help(showsModeSelected
+                      ? "How the windows are laid out"
+                      : "Windows were moved by hand. Pick a layout to lay them out again.")
+
+                if !showsModeSelected {
+                    Text("Moved by hand")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("Windows moved by hand; no layout selected")
+                }
 
                 // Live sync. On this always-visible row rather than beside
                 // Drag to Resize, which only shows in Custom mode: Live

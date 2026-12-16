@@ -143,7 +143,15 @@ struct MainWindow: View {
                     selectedMode: $layoutState.layoutMode,
                     selectedTemplate: $layoutState.customTemplate,
                     isDragToResizeEnabled: $isDragToResizeEnabled,
-                    isLiveSyncEnabled: $layoutState.isLiveSyncEnabled
+                    isLiveSyncEnabled: $layoutState.isLiveSyncEnabled,
+                    // Live off: the frames are a plan drawn in this mode, so
+                    // the tab is honest. Live on: they are the real screen.
+                    showsModeSelected: !layoutState.isLiveSyncEnabled
+                        || layoutState.previewMatchesMode(for: enabledWindows),
+                    onReapplyMode: {
+                        customFrames.removeAll()
+                        applyLiveIfEnabled(.layoutMode)
+                    }
                 )
                 // Picking a preset means "lay them out like this" — keeping the
                 // hand-dragged rects would make the preset look broken.
