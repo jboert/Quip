@@ -39,6 +39,29 @@ fileprivate func appendInjectionLog(_ message: String) {
 @Observable
 final class KeystrokeInjector {
 
+    /// "Is this bundle id running and finished launching?" Injectable so tests
+    /// can say no without quitting anything (Q-98).
+    nonisolated let isAppRunning: @Sendable (String) -> Bool
+
+    init(isAppRunning: @escaping @Sendable (String) -> Bool = { WindowManager.isAppRunning(bundleId: $0) }) {
+        self.isAppRunning = isAppRunning
+    }
+
+    /// Q-98: every send path starts with `tell application`, which LAUNCHES a
+    /// target that is not running, so a send in the seconds after the owner
+    /// quits iTerm2 (before the poll drops its windows) reopened it. Returns
+    /// the refusal to hand back, or nil when the app is up. Checked before
+    /// the clipboard is touched. Spawning a window is the one send that is
+    /// meant to launch the app and does not call this.
+    nonisolated func notRunningRefusal(op: String, windowId: String,
+                                       terminalApp: TerminalApp) -> InjectionResult? {
+        guard !isAppRunning(terminalApp.bundleIdentifier) else { return nil }
+        let err = "\(terminalApp.rawValue) is not running on the Mac, so nothing was sent"
+        Self.logInjectionFailure(op: op, windowId: windowId, terminalApp: terminalApp,
+                                 kind: .appNotRunning, message: err)
+        return InjectionResult(success: false, error: err, kind: .appNotRunning)
+    }
+
     /// Structured failure kinds — drives self-heal decisions without string-
     /// matching the AppleScript error wording (#4).
     enum InjectionError: Sendable, Equatable {
@@ -50,6 +73,9 @@ final class KeystrokeInjector {
         case tccDenied
         /// Target window has gone away before injection started.
         case windowClosed
+        /// The target app is not running, so nothing was sent: any
+        /// `tell application` would have launched it (Q-98). Never self-heals.
+        case appNotRunning
         /// Anything else; carries the original message for debugging.
         case unknown(String)
     }
@@ -89,6 +115,7 @@ final class KeystrokeInjector {
         case .some(.sessionNotFound): kindText = "sessionNotFound"
         case .some(.tccDenied):       kindText = "tccDenied"
         case .some(.windowClosed):    kindText = "windowClosed"
+        case .some(.appNotRunning):   kindText = "appNotRunning"
         case .some(.unknown):         kindText = "unknown"
         case nil:                     kindText = "unclassified"
         }
@@ -262,6 +289,9 @@ final class KeystrokeInjector {
     /// - Returns: Result indicating success or failure
     @discardableResult
     func sendText(_ text: String, to windowId: String, pressReturn: Bool, terminalApp: TerminalApp, windowName: String? = nil, cgWindowNumber: CGWindowID = 0, iterm2SessionId: String? = nil) async -> InjectionResult {
+        if let refused = notRunningRefusal(op: "sendText", windowId: windowId, terminalApp: terminalApp) {
+            return refused
+        }
         let escapedText = escapeForAppleScript(text)
         let textToSend = escapedText
 
@@ -433,6 +463,9 @@ final class KeystrokeInjector {
 
     func pasteImage(at imageURL: URL, to windowId: String, terminalApp: TerminalApp,
                     iterm2SessionId: String?) async -> InjectionResult {
+        if let refused = notRunningRefusal(op: "pasteImage", windowId: windowId, terminalApp: terminalApp) {
+            return refused
+        }
         guard let image = NSImage(contentsOf: imageURL) else {
             return InjectionResult(success: false, error: "couldn't load image at \(imageURL.path)")
         }
@@ -546,6 +579,10 @@ final class KeystrokeInjector {
     nonisolated func pasteText(_ text: String, to windowId: String, pressReturn: Bool,
                                terminalApp: TerminalApp, iterm2SessionId: String?,
                                cgWindowNumber: CGWindowID = 0) -> InjectionResult {
+        if terminalApp != .claudeDesktop,
+           let refused = notRunningRefusal(op: "pasteText", windowId: windowId, terminalApp: terminalApp) {
+            return refused
+        }
         let pb = NSPasteboard.general
         // Shared coordinator restores the user's clipboard once after the
         // burst — overlapping grok/codex pastes (serial queue, ~0.5s apart,
@@ -723,6 +760,9 @@ final class KeystrokeInjector {
     /// raised the correct window before the AppleScript runs.
     @discardableResult
     func sendKeystroke(_ key: String, to windowId: String, terminalApp: TerminalApp, cgWindowNumber: CGWindowID = 0, windowIndex: Int = 1, iterm2SessionId: String? = nil) async -> InjectionResult {
+        if let refused = notRunningRefusal(op: "sendKeystroke", windowId: windowId, terminalApp: terminalApp) {
+            return refused
+        }
         // iTerm2: use native write-text. Byte-identical to typing the key into an
         // iTerm2 session, reliable because write text targets a session by object
         // address rather than by keyboard focus.
@@ -1102,6 +1142,9 @@ final class KeystrokeInjector {
     func iterm2Scroll(_ direction: ScrollDirection,
                       to windowId: String,
                       iterm2SessionId: String?) async -> InjectionResult {
+        if let refused = notRunningRefusal(op: "iterm2Scroll", windowId: windowId, terminalApp: .iterm2) {
+            return refused
+        }
         guard let sessionId = iterm2SessionId else {
             let err = "iTerm2 session not yet mapped for window \(windowId)"
             // iTerm2-only by construction — the phone hides scroll for other hosts.
@@ -1271,6 +1314,9 @@ final class KeystrokeInjector {
                 success: false,
                 error: "closeWindow only supports iTerm2 in v1"
             )
+        }
+        if let refused = notRunningRefusal(op: "closeWindow", windowId: windowName, terminalApp: .iterm2) {
+            return refused
         }
 
         let escapedName = escapeForAppleScript(windowName)

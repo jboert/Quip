@@ -153,3 +153,75 @@ final class AppleScriptNotRunningTests: XCTestCase {
         XCTAssertEqual(read, .ok("hello"))
     }
 }
+
+/// Q-98, send half: a send in the seconds after the owner quits iTerm2 (before
+/// the poll drops its windows) must not reopen it. Every send path refuses
+/// before any script or clipboard write when the app is reported not running.
+@MainActor
+final class SendNotRunningTests: XCTestCase {
+
+    private final class Asked: @unchecked Sendable { var ids: [String] = [] }
+
+    private func injector(running: Bool, asked: Asked = Asked()) -> KeystrokeInjector {
+        KeystrokeInjector(isAppRunning: { asked.ids.append($0); return running })
+    }
+
+    private func assertRefused(_ r: KeystrokeInjector.InjectionResult, _ app: String,
+                               file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertFalse(r.success, file: file, line: line)
+        XCTAssertEqual(r.kind, .appNotRunning, file: file, line: line)
+        XCTAssertEqual(r.error, "\(app) is not running on the Mac, so nothing was sent", file: file, line: line)
+    }
+
+    func testSendTextRefusesForEveryHostWhenNotRunning() async {
+        for app in [TerminalApp.iterm2, .terminal, .claudeDesktop] {
+            let asked = Asked()
+            let before = NSPasteboard.general.changeCount
+            let r = await injector(running: false, asked: asked)
+                .sendText("hi", to: "w", pressReturn: true, terminalApp: app, iterm2SessionId: "S")
+            assertRefused(r, app.rawValue)
+            XCTAssertEqual(asked.ids, [app.bundleIdentifier])
+            XCTAssertEqual(NSPasteboard.general.changeCount, before, "clipboard untouched for \(app)")
+        }
+    }
+
+    func testKeystrokeScrollCloseRefuseWhenItermNotRunning() async {
+        let inj = injector(running: false)
+        assertRefused(await inj.sendKeystroke("ctrl+c", to: "w", terminalApp: .iterm2, iterm2SessionId: "S"), "iTerm2")
+        assertRefused(await inj.sendKeystroke("return", to: "w", terminalApp: .terminal), "Terminal")
+        assertRefused(await inj.iterm2Scroll(.pageUp, to: "w", iterm2SessionId: "S"), "iTerm2")
+        assertRefused(await inj.closeWindow(windowName: "x", terminalApp: .iterm2), "iTerm2")
+    }
+
+    func testPastesRefuseBeforeTouchingClipboard() async {
+        let inj = injector(running: false)
+        let before = NSPasteboard.general.changeCount
+        assertRefused(await inj.pasteText("a\nb", to: "w", pressReturn: false, terminalApp: .terminal,
+                                    iterm2SessionId: nil), "Terminal")
+        assertRefused(await inj.pasteImage(at: URL(fileURLWithPath: "/nonexistent.png"), to: "w",
+                                           terminalApp: .iterm2, iterm2SessionId: "S"), "iTerm2")
+        XCTAssertEqual(NSPasteboard.general.changeCount, before)
+    }
+
+    func testRunningAppPassesThroughToTheUsualChecks() async {
+        // Running, but no session id: the existing sessionNotFound refusal,
+        // which sends no script either. Proves the guard lets a running app by.
+        let asked = Asked()
+        let r = await injector(running: true, asked: asked)
+            .sendKeystroke("ctrl+c", to: "w", terminalApp: .iterm2, iterm2SessionId: nil)
+        XCTAssertEqual(r.kind, .sessionNotFound)
+        XCTAssertEqual(asked.ids, ["com.googlecode.iterm2"])
+    }
+
+    func testNotRunningNeverSelfHeals() {
+        let r = KeystrokeInjector.InjectionResult(
+            success: false, error: "iTerm2 is not running on the Mac, so nothing was sent", kind: .appNotRunning)
+        XCTAssertFalse(QuipMacApp.shouldSelfHealStaleSession(result: r, terminalApp: .iterm2))
+    }
+
+    func testLogLineNamesTheKind() {
+        let line = KeystrokeInjector.injectionLogLine(op: "sendText", windowId: "w", terminalApp: .iterm2,
+                                                      kind: .appNotRunning, message: "m")
+        XCTAssertTrue(line.contains("kind=appNotRunning"), line)
+    }
+}

@@ -3237,6 +3237,9 @@ private static let recentScrapeTTL: TimeInterval = 0.75
     nonisolated static func shouldSelfHealStaleSession(result: KeystrokeInjector.InjectionResult,
                                                        terminalApp: TerminalApp) -> Bool {
         guard !result.success, terminalApp == .iterm2 else { return false }
+        // A quit app is not a stale session: refreshing ids or resending would
+        // only launch it (Q-98).
+        if result.kind == .appNotRunning { return false }
         // Prefer the structured kind (set by classifyAppleScriptError); fall
         // back to string for error paths that don't classify yet. (#4)
         if result.kind == .sessionNotFound { return true }
