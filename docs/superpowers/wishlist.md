@@ -4,6 +4,93 @@ Future features, improvements, and known bugs tracked for eventual implementatio
 
 ---
 
+## Session log — 2026-12-08 (bug sweep, reinstall, stale builds)
+
+Handoff `docs/superpowers/handoffs/2026-12-08-session-handoff.md`. Board: Q-93 to Q-98, Q-92 (Mac side).
+
+- **Done:**
+  - The Mac app builds again under xcodegen 2.49 and a fresh clone can generate both projects (`53be01d`, `35997ff`).
+  - Quip no longer grows 330 MB a minute (`82d370d`, Q-94).
+  - iTerm2 scripts go by bundle id (`7356fdf`) and a failed session fetch logs the AppleScript error and its number (`073d1ec`).
+  - The gate has a live default simulator and runs its guards on Mac and iOS changes (`a12a1f6`, `8f1dec3`).
+- **Round two, same day ("commit to the fixes"):** four named agents. Each open item below got a fix or a log line that names its cause; see the board rows.
+  - Whisper: every remote dictation writes a `whisper.log` line (`573f87d`, `a1dfe19`, `617ac25`). Diagnosis only.
+  - Whisper, cause found and fixed (`155568c`, `952873e`, `cfcedd6`, board Q-96): the vocabulary prompt emptied the Mac's transcript; removed. Silence came back as "Thank you." and is now sent as empty. The model loads before the Mac says ready. Installed; a real dictation from the phone not yet seen.
+  - Push: `push.log` says why APNs rejected a device; a topic mismatch no longer deletes the registration (`25124b4`, `6532147`). Diagnosis plus one behaviour change.
+  - Keychain: read about once a minute per item instead of every second (`e231a02`, `ee4864f`). Fixed.
+  - Polls: nothing is sent to iTerm2 or Terminal.app unless it is running and has finished launching (`59c689f`, `d92d16c`). Fixed in code, not tested by quitting iTerm2.
+  - Sidebar New terminal by bundle id; unreadable iTerm2 windows log their AppleScript error number (`74c0d17`).
+  - Push, cause found: the Mac sent under its configured bundle id, the phone's token belongs to another. The phone now sends its bundle id and the Mac uses it per device (`26a8680`). APNs accepted a push to the phone's current token at 22:08:00Z, the first in the logs.
+  - Push, second cause: after any restart of the Mac app the phone's selected window was forgotten and every push skipped until a window was tapped again. The Mac remembers it now (`c55c77c`, `a74f717`, board Q-99).
+  - Tests for three places a fix could be reverted unseen: the `apns-topic` header on the real request, the cache readers' call order, and that the iTerm2 and sidebar AppleScript sources compile (`7179a63`, `74a3e01`, `65f50bc`, by Tess Case; each seen red with the fix reverted).
+- **Installed:** Mac `cfcedd6` (launchd, 2026-12-08 15:52 MST) and primary iPhone `fe73e1b` (1.6.0 (1), Debug, 2026-12-08 17:14 MST). Stale builds: `mdfind` finds only `/Applications/Quip.app`.
+- **Not proven:** why the phone lost iTerm2 for 26 hours on 12-07/08 (Q-93). `7356fdf`'s commit message states a cause as fact; `073d1ec` corrects it.
+  - Whisper seen working on real dictations after the install: 8 transcribed by the Mac, none empty, about 1 s each; the phone typed the Mac's text.
+  - A dictation lost when the next press began before the Mac answered: fixed on the phone (`736899a`, board Q-100).
+- **2026-12-09, the rate limit (`7e88516` Mac, installed; `0ace3f0` harness; `af191ca` ring-buffer lock; phone on `0ace3f0`):** the Mac dropped every message over 10 a second per phone, silently, and dictation audio alone is 10 a second plus a 5-chunk burst. Every dictation lost 0.3 to 1.0 s of audio; sometimes the dropped message was the final chunk. Audio now has its own budget (60 a second) and drops are logged. **Not yet confirmed by a real dictation**: read the next `transcribe` lines (`audio_s` about 0.4 s above `recv_ms`/1000), look for no new `purged`, and no `rate limit:` lines in `websocket.log`. Dictation testing no longer needs the owner: `PTTRapidPressHarnessTests` (see CLAUDE.md, "Dictation without a person").
+- **2026-12-09, confirmed live and the next fixes (phone `7b73c2f`, installed 08:18Z):** the Mac rate-limit fix held on 34 real dictations (0 purged, 0 drops, 0 unsent). 10 of them had no pre-roll (`ptt preroll buffers=0`), and they were the short ones. Phone fixes: diagnostics (`faf9c1f`); the microphone re-arms when it failed to start, was stopped by iOS, or the app became active (`978f218`, `0f0f31f`), never after the app disarmed it for the background (`7b73c2f`, privacy defect caught by the security review); a final chunk that cannot be sent ends the press at once from the captions (`af52993`, its reroute to another connection removed in `0f0f31f`). Reviewer: ship with follow-ups, all acted on. **To confirm from normal use:** no `ptt preroll buffers=0`; any `ptt arm failed`, `engine stopped while armed`, `final=lost`.
+- **Skepti Cal's read of `af191ca`, `7e88516`, `0ace3f0` (2026-12-09): SHIP WITH FOLLOW-UPS, no correctness bug.** Acted on in `0a503ba` (the drop log line is written only after the PIN check, with the type cleaned; 3 drops a second logged; other messages 20 a second; clock set back handled; the cause reworded as likely) and `23a4f8b` (harness seams Debug-only, upper bound). Mac reinstalled at `23a4f8b` 01:26Z; phone left on `0ace3f0` (the difference is test-only). **Not acted on:** 2 of the 5 purged dictations were the socket lost mid-press, a separate fault (board Q-101); there is no cap on the size of an audio chunk; a chunk that reaches a not-yet-authenticated socket is only `print`ed, not logged; `send_text` has no ack or retry; the harness has no captions engine and no UI load.
+- **Follow-ups from this:** QuipWindows has the same limit of 10 a second (`ws_server.rs`), unchanged. Non-audio messages are still limited to 10 a second; a drop is now visible in the log, so raise it only if the log shows real drops. A press still sends its audio on the connection it started on, even after a Tailscale-to-LAN swap mid-press. `BackendConnectionManager.onTranscriptResult` is never set, so a transcript arriving on a connection that was never the active one is dropped (read, not seen to cause a loss).
+- **Still not fixed:** Q-93's cause is still unproven. Q-101: a dictation's final audio chunk sometimes never reaches the Mac (four seen; one was a connection swap mid-press). Q-102: the Mac's text sometimes misses the start of the dictation; the phone now types its captions for those (`fe73e1b`), the cause is open.
+- **Review follow-ups not done:** a device kept after a topic mismatch never expires, and old device rows with no bundle id are rejected and kept (19 devices registered, most stale; Settings has no per-device remove); an older install's token still accepts pushes, so an event can notify twice if that app is still on the phone; `isFinishedLaunching` during iTerm2's window restore at login is unmeasured; the 5 s permission probe still runs with no phone connected; the selection memory lags a tap by up to 2 s; on CI the two iTerm2 compile tests skip (no iTerm2 there).
+- **Smaller, from the log sweep:**
+  - `focusWindow: 2 AX windows match on position, size and title — refusing to guess` 8 times in 7 days: a tap on the phone does not bring the window forward when two iTerm2 windows are stacked exactly.
+  - `kokoro.log` is a catch-all: `WebSocketServer.swift` writes every received message to it on the main thread, one open/seek/write/close per line (24,785 `audio_chunk` lines since 11-29).
+  - `SESSION_FETCH partial` is not throttled (about 130 lines in 20 minutes on 11-14).
+  - 87% of accepted connections in `websocket.log` are probes reaped at 10 s (by design).
+- **Owner's Mac, not Quip:** the keychain search list has 17 dead `eas-build-*.keychain` entries (`security list-keychains`); four simulators are listed "unavailable" (`xcrun simctl delete unavailable`).
+- **Acceptance flow (owner):**
+  1. Force-quit Quip on the phone, reopen it, send a line to an iTerm2 window, open its pane. Then `tail -5 ~/Library/Logs/Quip/injection.log`: no new `DROPPED` or `SESSION_FETCH failed`.
+  1a. Dictate once with the Mac path. `tail -3 ~/Library/Logs/Quip/whisper.log` shows a `transcribe` line (or `dropped`, or nothing: each means something different, see `CLAUDE.md`).
+  1a. Dictate a sentence with the phone connected to the Mac. `grep transcribe ~/Library/Logs/Quip/whisper.log | tail -3` shows `chars` above 0, and `grep "ptt stop" ~/Library/Logs/Quip/phone.log | tail -3` shows `used=whisper`. Then press and release without speaking: nothing is typed, and the line shows `dropped=silence-phrase` or `chars=0`.
+  1b. Let a prompt wait in the phone's selected window with the phone locked. A banner arrives; `grep -E "push sent|removed device|push rejected" ~/Library/Logs/Quip/push.log | tail -5` shows `push sent to 4294A09D…`. Two banners for one event means the older Quip install is still on the phone: delete it.
+  1c. Phone Settings, Mac Permissions row: push still shows as configured.
+  2. After the next reboot or iTerm2 update, without restarting Quip, send again. If it fails, `grep SESSION_FETCH ~/Library/Logs/Quip/injection.log | tail -3` now gives the reason.
+  3. `ps -o rss= -p $(pgrep -f /Applications/Quip.app/Contents/MacOS/Quip)` after a day of use: hundreds of MB, not GB.
+
+## Session log — 2026-11-08 (Q-91 phase 1 code-complete: S10-S12, review, R2)
+
+Plan `docs/superpowers/plans/2026-11-06-q91-windows-host.md`, install guide `QuipWindows/README.md`. Board: Q-91, Q-92.
+
+- **Done:** S10 arrange, minimize, close (`ffc80df`, `f6b4f9b`); S11 focus, typing, keys and the integrity guard, plus the parent-pid-reuse fix (`21a803e`..`f30587c`); S12 build stamp, icon, version resource, Bonjour retry, `tools/build-windows.sh`, README (`ebc90a3`..`0c3483a`, `c8fec0a`); one review of S10-S12 (needs fixes: 0 high, 3 medium, 7 low); R2 fixed 9 of 10 (`c10ab3d`..`d637c00`). The owner said "Proceed" on 2026-11-07, so S10-S12 started before the PC check. Windows CI green at `73edd67` (run 42465625413, attempt 2): win32_arrange 7/7, win32_input 10/10, win32_listing 7/7, tray 4/4, selftest 24/24.
+- **With the owner:** `Quip.exe` 0.1.0 (`3851d944897e`), SHA-256 `180e6c1b7f5054a96a022b9df2514ab0cbeea2629cb9ad100ff1c72d5774c364`, sent 2026-11-08; replaces every earlier build.
+- **WIP / next:** the owner's PC check, using spec 11 (10 checks) and the README. Record it in the plan's "Owner gates" and on the board.
+- **Blocked:** Q-92 (the iOS project does not open on Xcode 27.2).
+- **Owner decisions pending:**
+  - The PIN-guess rate summed across IPv4 addresses.
+  - Should the Mac's "New PIN" disconnect phones?
+  - Should `localURLs` refresh when the PC's address changes? Today the README says to restart Quip.
+  - Should typing be refused while the owner holds Ctrl or Shift?
+  - Is the phone's "after 0 characters" wording right for an admin window?
+  - Phase-2 order, signing and push (`docs/superpowers/specs/2026-11-07-q91-windows-phase2.md` section 6).
+- **Known gaps / future:**
+  - Finding 10: the 1 s listing opens every process for `GetProcessTimes`. Read the creation time only for the pids that `is_child_of` compares, which needs a lazy field in `Proc`.
+  - Flaky CI case `focus_stolen_stops_typing`: the first window read back `Some("")`, not its first 32 characters (twice, runs 42463785410 and 42465625413 attempt 1). `FocusLost{32}` itself was right, so this is a read-back timing race in the test.
+  - Untested off the PC: focus step 3 and the foreground lock, a run without admin rights (CI runs elevated), an admin window next to normal ones, two monitors with different scaling, the real lane-watchdog trigger.
+  - Phone 1.5.7 never sends `arrange_windows`, and QA mode and send-to-all exclude Windows terminals (phone tickets in phase 2).
+  - Delete simulator clone `1CA3EE21` when Q-91 ends.
+- **Acceptance flow (owner, on the PC):** follow `QuipWindows/README.md`. Install to `%LOCALAPPDATA%\Programs\Quip\` and allow it on Private networks. Pair by QR. Check the PowerShell window shows on the grid, then send `Get-Date` and check it runs. Run `Quip --selftest` and send the report. Repeat over Tailscale with `ws://<100.x>:8765`. Then run spec 11 checks 1-10.
+
+## Session log — 2026-11-07 (Q-91 Quip for Windows: owner PC test)
+
+Plan `docs/superpowers/plans/2026-11-06-q91-windows-host.md`, spec `docs/superpowers/specs/2026-11-06-q91-quip-windows-host.md`, handoff `docs/superpowers/handoffs/2026-11-06-session-handoff.md`. Board: Q-91, Q-92.
+
+- **Done:** S1–S9, the review, R1 review-fix (`db0699c`) and the eviction fix (`b009569`: a pre-auth socket is evicted only when that admits the sender). Windows CI green at `b009569` (run 42343467201).
+- **With the owner:** `Quip.exe` built from `b009569`, sent 2026-11-07 for the PC test. It covers tray, pairing (PIN or QR), Bonjour, the phone grid of PC windows and `--selftest`. Typing, keys and arrange are not in this build; the phone shows an error for them.
+- **WIP / next:** record the owner's PC test in the plan's "Owner gates" and on the board. Then S10 Win32 arrange, S11 focus/typing/keys, S12 logs on Windows, release build, README and install doc. One review after S12.
+- **Blocked:** Q-92. The iOS project does not open on Xcode 27.2, so the iPhone suite is unrun. Shared Swift changes are not verified on iOS. Simulator QA ran phone 1.5.7, not 1.6.0.
+- **Owner decisions pending:** PIN-guess rate summed across many IPv4 addresses (spec 3.1 has the math). Should Mac "New PIN" also disconnect phones, as Windows does (parity)?
+- **Future asks:** retry Bonjour when no LAN address exists at startup. A `.ico` for Explorer (S12). Tailscale from Windows: the owner has Tailscale on the PC; Bonjour is LAN only, so the phone adds `ws://<100.x>:8765` by hand. Delete simulator clone `1CA3EE21` when Q-91 ends.
+- **Review 2026-11-07 (auth and slot code at `b009569`):** no code defect found. One design gap, owner to decide: on IPv6, an attacker on the same /64 (guest on the LAN or a tailnet node) can keep all 8 network slots busy with queued wrong PINs whose sockets already closed (`QuipWindows/src/host.rs` ~834 keeps the slot with the queued PIN), refusing the owner as NetworkFull until a slot frees. Not reachable today: the host listens on IPv4 only (spec 3.1 note, pinned by a test); fix before any IPv6 listener. Mitigations: cap queued slots per network below 8, cap how long a closed socket's queued PIN holds its slot, or reserve one slot for a sender holding none. No test covers it yet.
+- **Tailscale notes (code trace, not device-tested):** a manual `ws://100.x:8765` row pairs with the PIN and a Bonjour LAN row merges into it by `did` (no second row). The row keeps the name "Backend". Tailscale sets its own adapter to Private, so "Allow on Private" usually covers it; if not, check `Get-NetConnectionProfile` and the firewall rules for the exe path.
+- **Acceptance flow (owner, on the PC):**
+  1. Copy `Quip.exe` to `%LOCALAPPDATA%\Programs\Quip\` and run it (SmartScreen: More info, Run anyway).
+  2. Allow the firewall prompt on **Private** networks.
+  3. Tray icon → Show pairing QR…, scan from the phone.
+  4. Open a PowerShell window; it shows on the phone grid.
+  5. Run `--selftest` and send the newest `%LOCALAPPDATA%\Quip\Logs\selftest-*.txt`.
+  6. Then repeat pairing and the grid over Tailscale.
+
 ## Session log — 2026-10-31 (Q-90 Mac wiring installed)
 
 - **Shipped + installed:** `474cf00` watchdog restart reasons (owner's open / reboot / install are not crashes; quit is `quit`), `f9ee248` launchd owns the running Quip (hand-off, heartbeat + App Nap opt-out, Stop Quip…, Reliability settings, `reliability_status`, `tools/install-mac.sh`). Mac at `f9ee248`.

@@ -25,7 +25,7 @@ final class ITermVerbSmokeTests: XCTestCase {
 
     /// NSRunningApplication, deliberately NOT AppleScript: the old System Events
     /// probe sent Apple events (TCC-gated, headless-fragile), and compiling any
-    /// `tell application "iTerm2"` line on a machine without iTerm raises OSA's
+    /// `tell` that names iTerm2 on a machine without iTerm raised OSA's
     /// modal "Where is iTerm2?" picker — on CI nobody answers and the job hangs
     /// to its timeout.
     private var iTermAvailable: Bool {
@@ -45,24 +45,24 @@ final class ITermVerbSmokeTests: XCTestCase {
     // MARK: - Window enumeration
 
     func test_countWindows_returnsInt() throws {
-        let result = run("tell application \"iTerm2\" to count windows")
+        let result = run("tell application id \"com.googlecode.iterm2\" to count windows")
         XCTAssertNotNil(result, "AppleScript bridge failed entirely")
         XCTAssertEqual(result?.descriptorType, typeSInt32,
                        "count windows must return signed int — saw \(result?.descriptorType.fourCC ?? "nil")")
     }
 
     func test_idOfFirstWindow_returnsInt() throws {
-        let count = runAndExtractInt("tell application \"iTerm2\" to count windows") ?? 0
+        let count = runAndExtractInt("tell application id \"com.googlecode.iterm2\" to count windows") ?? 0
         try XCTSkipUnless(count > 0, "no windows to probe")
-        let result = run("tell application \"iTerm2\" to get id of first window")
+        let result = run("tell application id \"com.googlecode.iterm2\" to get id of first window")
         XCTAssertEqual(result?.descriptorType, typeSInt32,
                        "id of window must return int — KeystrokeInjector.spawnWindow + WindowManager.fetchAllITermWindows depend on this")
     }
 
     func test_miniaturizedOfFirstWindow_returnsBool() throws {
-        let count = runAndExtractInt("tell application \"iTerm2\" to count windows") ?? 0
+        let count = runAndExtractInt("tell application id \"com.googlecode.iterm2\" to count windows") ?? 0
         try XCTSkipUnless(count > 0, "no windows to probe")
-        let result = run("tell application \"iTerm2\" to get miniaturized of first window")
+        let result = run("tell application id \"com.googlecode.iterm2\" to get miniaturized of first window")
         XCTAssertNotNil(result)
         guard let r = result else { return }
         // AppleScript can return Boolean as either typeBoolean (single byte
@@ -76,17 +76,17 @@ final class ITermVerbSmokeTests: XCTestCase {
     }
 
     func test_nameOfFirstWindow_returnsString() throws {
-        let count = runAndExtractInt("tell application \"iTerm2\" to count windows") ?? 0
+        let count = runAndExtractInt("tell application id \"com.googlecode.iterm2\" to count windows") ?? 0
         try XCTSkipUnless(count > 0, "no windows to probe")
-        let result = run("tell application \"iTerm2\" to get name of first window")
+        let result = run("tell application id \"com.googlecode.iterm2\" to get name of first window")
         XCTAssertNotNil(result?.stringValue,
                         "name of window must coerce to string")
     }
 
     func test_boundsOfFirstWindow_returnsListOfFourInts() throws {
-        let count = runAndExtractInt("tell application \"iTerm2\" to count windows") ?? 0
+        let count = runAndExtractInt("tell application id \"com.googlecode.iterm2\" to count windows") ?? 0
         try XCTSkipUnless(count > 0, "no windows to probe")
-        let result = run("tell application \"iTerm2\" to get bounds of first window")
+        let result = run("tell application id \"com.googlecode.iterm2\" to get bounds of first window")
         XCTAssertNotNil(result, "bounds must return SOMETHING")
         guard let r = result else { return }
         // bounds returns a list/record of 4 numbers depending on iTerm version
@@ -99,14 +99,14 @@ final class ITermVerbSmokeTests: XCTestCase {
     // MARK: - Session traversal
 
     func test_currentSession_existsAndHasNameAndUniqueId() throws {
-        let count = runAndExtractInt("tell application \"iTerm2\" to count windows") ?? 0
+        let count = runAndExtractInt("tell application id \"com.googlecode.iterm2\" to count windows") ?? 0
         try XCTSkipUnless(count > 0, "no windows to probe")
 
-        let name = run("tell application \"iTerm2\" to get name of current session of first window")
+        let name = run("tell application id \"com.googlecode.iterm2\" to get name of current session of first window")
         XCTAssertNotNil(name?.stringValue,
                         "name of current session must coerce to string")
 
-        let uid = run("tell application \"iTerm2\" to get unique id of current session of first window")
+        let uid = run("tell application id \"com.googlecode.iterm2\" to get unique id of current session of first window")
         XCTAssertNotNil(uid?.stringValue,
                         "unique id of session must coerce to string — session ID stability depends on this")
         if let s = uid?.stringValue {
@@ -115,32 +115,32 @@ final class ITermVerbSmokeTests: XCTestCase {
     }
 
     func test_ttyOfCurrentSession_returnsString() throws {
-        let count = runAndExtractInt("tell application \"iTerm2\" to count windows") ?? 0
+        let count = runAndExtractInt("tell application id \"com.googlecode.iterm2\" to count windows") ?? 0
         try XCTSkipUnless(count > 0, "no windows to probe")
-        let result = run("tell application \"iTerm2\" to get tty of current session of first window")
+        let result = run("tell application id \"com.googlecode.iterm2\" to get tty of current session of first window")
         XCTAssertNotNil(result?.stringValue, "tty must coerce to string (e.g. /dev/ttys001)")
     }
 
     func test_textOfCurrentSession_returnsString() throws {
-        let count = runAndExtractInt("tell application \"iTerm2\" to count windows") ?? 0
+        let count = runAndExtractInt("tell application id \"com.googlecode.iterm2\" to count windows") ?? 0
         try XCTSkipUnless(count > 0, "no windows to probe")
-        let result = run("tell application \"iTerm2\" to get text of current session of first window")
+        let result = run("tell application id \"com.googlecode.iterm2\" to get text of current session of first window")
         XCTAssertNotNil(result?.stringValue,
                         "text of session must coerce to string — terminalContent path requires this")
     }
 
     func test_profileNameOfCurrentSession_returnsString() throws {
-        let count = runAndExtractInt("tell application \"iTerm2\" to count windows") ?? 0
+        let count = runAndExtractInt("tell application id \"com.googlecode.iterm2\" to count windows") ?? 0
         try XCTSkipUnless(count > 0, "no windows to probe")
-        let result = run("tell application \"iTerm2\" to get profile name of current session of first window")
+        let result = run("tell application id \"com.googlecode.iterm2\" to get profile name of current session of first window")
         XCTAssertNotNil(result?.stringValue,
                         "profile name must coerce to string — TerminalColorManager.resetBackground requires this")
     }
 
     func test_tabsOfFirstWindow_returnsList() throws {
-        let count = runAndExtractInt("tell application \"iTerm2\" to count windows") ?? 0
+        let count = runAndExtractInt("tell application id \"com.googlecode.iterm2\" to count windows") ?? 0
         try XCTSkipUnless(count > 0, "no windows to probe")
-        let result = run("tell application \"iTerm2\" to get tabs of first window")
+        let result = run("tell application id \"com.googlecode.iterm2\" to get tabs of first window")
         XCTAssertNotNil(result, "tabs must return SOMETHING")
         // tabs returns a list; numberOfItems should be ≥ 1 for any active window
         XCTAssertGreaterThanOrEqual(result?.numberOfItems ?? 0, 1,
@@ -155,11 +155,11 @@ final class ITermVerbSmokeTests: XCTestCase {
         // breaks the `whose` clause on windows, those paths silently no-op.
         // Count first: `id of first window` with no windows is an AppleScript
         // error, which `run` reports as a failure before any skip can happen.
-        let count = runAndExtractInt("tell application \"iTerm2\" to count windows") ?? 0
+        let count = runAndExtractInt("tell application id \"com.googlecode.iterm2\" to count windows") ?? 0
         try XCTSkipUnless(count > 0, "no windows to probe")
-        let firstId = runAndExtractInt("tell application \"iTerm2\" to get id of first window")
+        let firstId = runAndExtractInt("tell application id \"com.googlecode.iterm2\" to get id of first window")
         guard let wid = firstId else { return }
-        let result = run("tell application \"iTerm2\" to get name of (first window whose id is \(wid))")
+        let result = run("tell application id \"com.googlecode.iterm2\" to get name of (first window whose id is \(wid))")
         XCTAssertNotNil(result?.stringValue,
                         "first window whose id is N must resolve and have a name")
     }

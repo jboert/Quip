@@ -73,6 +73,9 @@ enum AppleScriptRunner {
         let booleanValue: Bool
         /// The human-readable AppleScript error, if the script failed.
         let errorMessage: String?
+        /// Its number (-1743 not authorized, -2741 compile, -1712 timeout…),
+        /// when AppleScript gave one. The message is localized; this is not.
+        var errorNumber: Int? = nil
 
         var failed: Bool { errorMessage != nil }
     }
@@ -156,7 +159,16 @@ enum AppleScriptRunner {
     private static func execute(_ source: String, cached: Bool) -> Output {
         enterExecution()
         defer { exitExecution() }
+        // One pool per script. `executeAndReturnError` autoreleases the result
+        // descriptor and every string copied out of it (a pane read is ~70 KB,
+        // several copies each), and `queue.sync` runs this on the CALLER's
+        // thread. A poll thread that never goes idle never drains its pool: on
+        // 2026-12-08 that was 330 MB a minute, 4.9 GB in a quarter of an hour.
+        // `Output` holds Swift values only, so nothing here outlives the pool.
+        return autoreleasepool { executeInPool(source, cached: cached) }
+    }
 
+    private static func executeInPool(_ source: String, cached: Bool) -> Output {
         let script: NSAppleScript
         if cached, let hit = compiledScripts[source] {
             script = hit
@@ -170,7 +182,8 @@ enum AppleScriptRunner {
                 guard fresh.compileAndReturnError(&compileError) else {
                     let message = compileError?[NSAppleScript.errorMessage] as? String
                     return Output(stringValue: nil, booleanValue: false,
-                                  errorMessage: message ?? "AppleScript compile failed")
+                                  errorMessage: message ?? "AppleScript compile failed",
+                                  errorNumber: compileError?[NSAppleScript.errorNumber] as? Int)
                 }
                 // Sources embed window ids; cap growth as windows come and go.
                 if compiledScripts.count >= 64 { compiledScripts.removeAll() }
@@ -185,7 +198,8 @@ enum AppleScriptRunner {
         }
         return Output(stringValue: descriptor?.stringValue,
                       booleanValue: descriptor?.booleanValue ?? false,
-                      errorMessage: message)
+                      errorMessage: message,
+                      errorNumber: error?[NSAppleScript.errorNumber] as? Int)
     }
 
     private static func enterExecution() {

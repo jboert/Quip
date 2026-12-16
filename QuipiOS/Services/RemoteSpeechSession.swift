@@ -19,6 +19,9 @@ final class RemoteSpeechSession {
     // promptTokens biasing disables WhisperKit's prefill KV cache — long
     // dictations + cold CoreML specialization routinely blew the 3s window,
     // discarding the entire transcript (cb("") wiped the caption text too).
+    // (2026-12-08: the Mac no longer passes promptTokens and loads the model
+    // before it reports ready; measured decodes are about 1 s. 8 s is kept as
+    // headroom.)
     init(sessionId: UUID, sender: WhisperAudioSender, safetyTimeout: TimeInterval = 8.0) {
         self.sessionId = sessionId
         self.sender = sender

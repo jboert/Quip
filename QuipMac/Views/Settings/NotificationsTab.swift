@@ -293,9 +293,11 @@ struct NotificationsTab: View {
             do {
                 try await client.send(payloadData: body, toDevice: device)
                 testStatus.append("✓ \(device.token.prefix(8))… sent")
-            } catch APNsError.unregistered {
-                testStatus.append("⚠ \(device.token.prefix(8))… dropped (unregistered)")
-                pushService.removeDevice(token: device.token)
+            } catch APNsError.unregistered(let status, let reason) {
+                testStatus.append("⚠ \(device.token.prefix(8))… dropped (\(reason), \(status))")
+                pushService.removeDevice(token: device.token, reason: reason, status: status)
+            } catch APNsError.deviceTokenNotForTopic(let topic) {
+                testStatus.append("✗ \(device.token.prefix(8))… rejected for topic \(topic) (device kept)")
             } catch {
                 testStatus.append("✗ \(device.token.prefix(8))… \(error)")
             }

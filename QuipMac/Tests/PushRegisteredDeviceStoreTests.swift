@@ -48,6 +48,26 @@ final class PushRegisteredDeviceStoreTests: XCTestCase {
                         "the registry persists to the injected suite")
     }
 
+    /// The phone says which app owns its token; the Mac keeps that with the
+    /// device, across a reload, and a later registration without it (an older
+    /// phone build) or with a bad one does not erase it.
+    func test_registerDevice_keepsTheDevicesBundleId() {
+        let svc = PushNotificationService(defaults: defaults)
+        svc.registerDevice(token: "TOPICTOKEN", environment: "development", bundleId: "com.example.fork")
+        XCTAssertEqual(svc.devices.last?.bundleId, "com.example.fork")
+
+        svc.registerDevice(token: "TOPICTOKEN", environment: "development")
+        XCTAssertEqual(svc.devices.last?.bundleId, "com.example.fork", "nil must not erase it")
+        svc.registerDevice(token: "TOPICTOKEN", environment: "development", bundleId: "bad id\r\n")
+        XCTAssertEqual(svc.devices.last?.bundleId, "com.example.fork", "an invalid one must not replace it")
+
+        let reloaded = PushNotificationService(defaults: defaults)
+        XCTAssertEqual(reloaded.devices.last?.bundleId, "com.example.fork")
+
+        svc.registerDevice(token: "OLDPHONE", environment: "development")
+        XCTAssertNil(svc.devices.last?.bundleId, "no bundle id sent: the Mac's configured one is used")
+    }
+
     func test_registerDevice_dedupesByToken() {
         let svc = PushNotificationService(defaults: defaults)
 
@@ -88,5 +108,44 @@ final class PushRegisteredDeviceStoreTests: XCTestCase {
         let second = PushNotificationService(defaults: defaults)
         XCTAssertTrue(second.devices.contains(where: { $0.token == token }),
                       "Second instance should load persisted devices from UserDefaults")
+    }
+
+    // MARK: - Stale registrations (board Q-95 follow-ups)
+
+    private func device(_ token: String, daysAgo: Double, now: Date) -> RegisteredPushDevice {
+        RegisteredPushDevice(token: token, environment: "development",
+                             registeredAt: now.addingTimeInterval(-daysAgo * 86_400))
+    }
+
+    func test_staleDevices_areThoseNotRefreshedForThirtyDays() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let devices = [device("FRESH", daysAgo: 0, now: now),
+                       device("MONTH", daysAgo: 29.9, now: now),
+                       device("OLD", daysAgo: 35.5, now: now)]
+        let stale = PushNotificationService.staleDevices(devices, now: now)
+        XCTAssertEqual(stale.map(\.token), ["OLD"])
+        XCTAssertEqual(stale.first?.days, 35)
+    }
+
+    func test_prune_dropsStaleRowsAndTheirPreferences_andKeepsFreshOnes() throws {
+        let now = Date()
+        let rows = [device("OLDTOKEN", daysAgo: 40, now: now),
+                    device("NEWTOKEN", daysAgo: 1, now: now)]
+        defaults.set(try JSONEncoder().encode(rows), forKey: "registeredPushDevices")
+        // Loading prunes.
+        let svc = PushNotificationService(defaults: defaults)
+        XCTAssertEqual(svc.devices.map(\.token), ["NEWTOKEN"])
+        // And the drop is persisted.
+        let reloaded = PushNotificationService(defaults: defaults)
+        XCTAssertEqual(reloaded.devices.map(\.token), ["NEWTOKEN"])
+    }
+
+    func test_reRegistering_refreshesTheAge_soAnActivePhoneIsNeverPruned() {
+        let svc = PushNotificationService(defaults: defaults)
+        svc.registerDevice(token: "ACTIVE", environment: "development")
+        svc.pruneStaleDevices(now: Date().addingTimeInterval(29 * 86_400))
+        XCTAssertEqual(svc.devices.map(\.token), ["ACTIVE"])
+        svc.pruneStaleDevices(now: Date().addingTimeInterval(31 * 86_400))
+        XCTAssertTrue(svc.devices.isEmpty)
     }
 }

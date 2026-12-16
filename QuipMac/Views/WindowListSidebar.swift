@@ -482,30 +482,24 @@ struct WindowListSidebar: View {
         }
     }
 
-    private func spawnTerminal() {
-        let appName = newTerminalApp.rawValue
-        // The directory comes from an open panel, so it is whatever the user has
-        // on disk — spaces, quotes, `$`, backticks. It gets interpolated into a
-        // shell `cd` that is itself an AppleScript string literal, so it needs
-        // both escapes, shell first. Unquoted, a path with a space simply cd'd
-        // to the wrong place; unescaped, a path with a backtick ran a command.
-        let cdCommand = "cd \"\(KeystrokeInjector.escapeForShellStatic(newProjectDirectory))\""
-        let scriptSafeCommand = KeystrokeInjector.escapeForAppleScriptStatic(cdCommand)
-        let script: String
-
-        switch newTerminalApp {
+    /// The AppleScript that opens a new terminal window/tab `cd`'d into a
+    /// directory. Targets the app by bundle id on purpose, not by display name,
+    /// so a renamed or localized app cannot be missed. `nil` for non-terminals.
+    nonisolated static func spawnTerminalScript(app: TerminalApp, scriptSafeCommand: String) -> String? {
+        let target = app.bundleIdentifier
+        switch app {
         case .claudeDesktop:
-            return
+            return nil
         case .terminal:
-            script = """
-            tell application "\(appName)"
+            return """
+            tell application id "\(target)"
                 activate
                 do script "\(scriptSafeCommand)"
             end tell
             """
         case .iterm2:
-            script = """
-            tell application "\(appName)"
+            return """
+            tell application id "\(target)"
                 activate
                 tell current window
                     create tab with default profile
@@ -516,6 +510,19 @@ struct WindowListSidebar: View {
             end tell
             """
         }
+    }
+
+    private func spawnTerminal() {
+        // The directory comes from an open panel, so it is whatever the user has
+        // on disk — spaces, quotes, `$`, backticks. It gets interpolated into a
+        // shell `cd` that is itself an AppleScript string literal, so it needs
+        // both escapes, shell first. Unquoted, a path with a space simply cd'd
+        // to the wrong place; unescaped, a path with a backtick ran a command.
+        let cdCommand = "cd \"\(KeystrokeInjector.escapeForShellStatic(newProjectDirectory))\""
+        let scriptSafeCommand = KeystrokeInjector.escapeForAppleScriptStatic(cdCommand)
+        guard let script = Self.spawnTerminalScript(app: newTerminalApp,
+                                                    scriptSafeCommand: scriptSafeCommand)
+        else { return }
 
         // Await, never block: this is a SwiftUI action on the main actor, and the
         // shared AppleScript queue can be several polls deep (see AppleScriptRunner).

@@ -922,6 +922,32 @@ final class MessageProtocolTests: XCTestCase {
         XCTAssertEqual(dict["environment"] as? String, "development")
     }
 
+    /// 2026-12-08: the Mac sent every push under its own configured bundle id,
+    /// so a phone built under another one had each push rejected
+    /// `DeviceTokenNotForTopic`. The phone now says which app owns the token.
+    func testRegisterPushDeviceMessageCarriesTheBundleId() throws {
+        let msg = RegisterPushDeviceMessage(deviceToken: "ABCD1234", environment: "development",
+                                            bundleId: "com.example.fork")
+        let data = try XCTUnwrap(MessageCoder.encode(msg))
+        XCTAssertEqual(try jsonDict(from: data)["bundleId"] as? String, "com.example.fork")
+        XCTAssertEqual(MessageCoder.decode(RegisterPushDeviceMessage.self, from: data)?.bundleId,
+                       "com.example.fork")
+    }
+
+    /// Both directions of an old peer: an old phone's message has no
+    /// `bundleId` and must still decode; a message without one must not put
+    /// the key on the wire.
+    func testRegisterPushDeviceMessageWithoutABundleIdIsTheOldShape() throws {
+        let old = Data(#"{"type":"register_push_device","deviceToken":"ABCD1234","environment":"production"}"#.utf8)
+        let decoded = try XCTUnwrap(MessageCoder.decode(RegisterPushDeviceMessage.self, from: old))
+        XCTAssertEqual(decoded.deviceToken, "ABCD1234")
+        XCTAssertNil(decoded.bundleId)
+
+        let data = try XCTUnwrap(MessageCoder.encode(
+            RegisterPushDeviceMessage(deviceToken: "ABCD1234", environment: "production")))
+        XCTAssertNil(try jsonDict(from: data)["bundleId"])
+    }
+
     func testPushPreferencesMessageRoundTrip() throws {
         let msg = PushPreferencesMessage(
             deviceToken: "TKN",

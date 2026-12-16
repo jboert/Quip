@@ -156,6 +156,18 @@ final class WindowManager {
     /// All currently tracked windows
     var windows: [ManagedWindow] = []
 
+    /// Live layout sync (LayoutApply.swift): the AX mover, swappable in tests
+    /// so they record calls instead of moving real windows, and the frames
+    /// Quip itself just applied, so their echoes are not read as user moves.
+    @ObservationIgnored var frameApplier: any WindowFrameApplying = AXWindowFrameApplier()
+    @ObservationIgnored var layoutEchoGuard = LayoutEchoGuard()
+    /// Where the post-apply refresh gets its window list. nil skips the
+    /// refresh: unit tests must never read the real CG window list.
+    @ObservationIgnored var snapshotFetcher: @Sendable () -> [RawWindowInfo]? = { WindowManager.fetchWindowList() }
+    /// Called after every snapshot is applied (poll, refresh, post-apply).
+    /// `LiveLayoutSync` hangs its observer lifecycle and poll fallback here.
+    @ObservationIgnored var onSnapshotApplied: (@MainActor () -> Void)?
+
     /// Custom ordering of window IDs — preserved across refreshes
     var customOrder: [String] = []
 
@@ -575,6 +587,10 @@ final class WindowManager {
         /// (and the monitor name the phone treats as Mac identity) flip the
         /// moment the user clicked the second monitor.
         let isPrimary: Bool
+        /// `NSScreen.visibleFrame`: the frame minus the menu bar and Dock, in
+        /// the same bottom-left space as `frame`. The main window's layouts
+        /// fill this (`WindowManager.layoutRect(for:area:)`).
+        var visibleFrame: CGRect
     }
 
     // MARK: - Refresh Displays
@@ -586,7 +602,8 @@ final class WindowManager {
                 id: Self.displayID(of: screen, fallbackIndex: index),
                 name: screen.localizedName,
                 frame: screen.frame,
-                isPrimary: index == 0
+                isPrimary: index == 0,
+                visibleFrame: screen.visibleFrame
             )
         }
     }
@@ -1003,6 +1020,7 @@ final class WindowManager {
         }
         persistAutoColors(force: false)
         logReturnedWindows(returned, at: now)
+        onSnapshotApplied?()
     }
 
     /// One `websocket.log` line when held windows came back inside their grace,
@@ -1115,7 +1133,7 @@ final class WindowManager {
     /// origin — so a secondary display's rect has to be flipped or the windows
     /// land in the primary display's coordinate space. Pure and static so the
     /// arithmetic is testable without attaching monitors.
-    static func cgRect(forDisplayFrame frame: CGRect, primaryFrame: CGRect) -> CGRect {
+    nonisolated static func cgRect(forDisplayFrame frame: CGRect, primaryFrame: CGRect) -> CGRect {
         CGRect(x: frame.minX,
                y: primaryFrame.maxY - frame.maxY,
                width: frame.width,
@@ -1486,34 +1504,9 @@ final class WindowManager {
 
     // MARK: - Arrange Windows
 
-    /// Arrange enabled windows according to target frames.
-    /// `frames` maps window IDs to their desired CGRect.
-    @discardableResult
-    func arrangeWindows(frames: [String: CGRect]) -> Bool {
-        // Silent check — the prompting variant fires the Accessibility dialog
-        // EVERY call until granted, so a phone user spamming the arrange button
-        // got the dialog on every tap. The one-time prompt is done from
-        // `promptForAccessibilityIfNeeded()` at app launch.
-        guard AXIsProcessTrusted() else {
-            print("[WindowManager] Accessibility permission not granted — skipping arrange. Grant in System Settings → Privacy & Security → Accessibility.")
-            return false
-        }
-
-        print("[WindowManager] Arranging \(frames.count) windows")
-        for (windowId, targetFrame) in frames {
-            guard let window = windows.first(where: { $0.id == windowId }) else {
-                print("[WindowManager] Window \(windowId) not found")
-                continue
-            }
-            print("[WindowManager] Moving \(window.name) (pid=\(window.pid), wn=\(window.windowNumber)) to \(targetFrame)")
-            moveAndResize(pid: window.pid, windowNumber: window.windowNumber, to: targetFrame)
-        }
-        // Refresh to pick up new positions after a short delay
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [self] in
-            self.refreshWindowList()
-        }
-        return true
-    }
+    // Moving windows lives in LayoutApply.swift: `apply(frames:on:area:reason:)`
+    // is the one path every Arrange, preset, phone command and live preview
+    // gesture takes, with its Accessibility work off the main actor.
 
     /// Shows the Accessibility access dialog ONCE per session if the app
     /// doesn't already have permission. Call this early (e.g. from App init)
@@ -1521,79 +1514,6 @@ final class WindowManager {
     func promptForAccessibilityIfNeeded() {
         if AXIsProcessTrusted() { return }
         print("[WindowManager] Accessibility not granted. Enable in System Settings → Privacy & Security → Accessibility.")
-    }
-
-    // MARK: - AXUIElement Window Control
-
-    /// Move and resize a specific window using Accessibility API.
-    /// Matches the correct AX window by comparing current position/size
-    /// against the known CG bounds of the window.
-    private func moveAndResize(pid: pid_t, windowNumber: CGWindowID, to frame: CGRect) {
-        let appElement = AXUIElementCreateApplication(pid)
-
-        var windowsRef: CFTypeRef?
-        let attrResult = AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsRef)
-        guard attrResult == .success, let axWindows = windowsRef as? [AXUIElement] else {
-            print("[WindowManager] Failed to get AX windows for pid \(pid). Check Accessibility permission.")
-            return
-        }
-
-        // Find the managed window's current bounds so we can match the correct AX window
-        let managedWindow = windows.first { $0.pid == pid && $0.windowNumber == windowNumber }
-        let currentBounds = managedWindow?.bounds ?? .zero
-
-        // Find the best matching AX window by comparing positions
-        var bestMatch: AXUIElement?
-        var bestDistance: CGFloat = .infinity
-
-        for axWindow in axWindows {
-            // Get current AX position
-            var posRef: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(axWindow, kAXPositionAttribute as CFString, &posRef) == .success,
-                  let posValue = posRef else { continue }
-            var axPos = CGPoint.zero
-            AXValueGetValue(posValue as! AXValue, .cgPoint, &axPos)
-
-            // Get current AX size
-            var sizeRef: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(axWindow, kAXSizeAttribute as CFString, &sizeRef) == .success,
-                  let sizeValue = sizeRef else { continue }
-            var axSize = CGSize.zero
-            AXValueGetValue(sizeValue as! AXValue, .cgSize, &axSize)
-
-            // Distance from known CG bounds
-            let dx = axPos.x - currentBounds.origin.x
-            let dy = axPos.y - currentBounds.origin.y
-            let dw = axSize.width - currentBounds.width
-            let dh = axSize.height - currentBounds.height
-            let dist = sqrt(dx*dx + dy*dy + dw*dw + dh*dh)
-
-            if dist < bestDistance {
-                bestDistance = dist
-                bestMatch = axWindow
-            }
-        }
-
-        // If no position match, fall back to first window
-        guard let targetAXWindow = bestMatch ?? axWindows.first else { return }
-
-        // Set position
-        var position = CGPoint(x: frame.origin.x, y: frame.origin.y)
-        if let posValue = AXValueCreate(.cgPoint, &position) {
-            let posResult = AXUIElementSetAttributeValue(targetAXWindow, kAXPositionAttribute as CFString, posValue)
-            if posResult != .success {
-                print("[WindowManager] Failed to set position: \(posResult.rawValue)")
-            }
-        }
-
-        // Set size
-        var size = CGSize(width: frame.size.width, height: frame.size.height)
-        if let sizeValue = AXValueCreate(.cgSize, &size) {
-            let sizeResult = AXUIElementSetAttributeValue(targetAXWindow, kAXSizeAttribute as CFString, sizeValue)
-            if sizeResult != .success {
-                print("[WindowManager] Failed to set size: \(sizeResult.rawValue)")
-            }
-        }
     }
 
     // MARK: - Toggle Window
@@ -1781,10 +1701,26 @@ final class WindowManager {
         /// those windows produced no row, and treating that as "this window has
         /// no session" is the same defect as `.failed` at per-window scale.
         /// Their existing mappings must be preserved, not cleared.
-        case ok([Iterm2SessionInfo], unreadableWindows: Set<CGWindowID>)
+        ///
+        /// `errorNumbers` holds the AppleScript error number the script reported
+        /// for a window (e.g. -1728), where it reported one. It is evidence for
+        /// the log only; nothing acts on it.
+        case ok([Iterm2SessionInfo], unreadableWindows: Set<CGWindowID>,
+                errorNumbers: [CGWindowID: Int] = [:])
+        /// iTerm2 is not running (or has not finished launching), so NO script was
+        /// sent. Deliberately neither `.ok([])` nor `.failed`: `.ok([])` clears
+        /// every mapping and logs a false `recovered`, which a quit during a
+        /// failure streak, or iTerm2 relaunching after an update, would trigger.
+        /// `applyIterm2SessionFetch` leaves mappings, streak and log untouched.
+        case notRunning
         /// The AppleScript errored — a busy iTerm2, an AppleEvent timeout, or a
         /// consent prompt nobody has answered. Not evidence about sessions.
-        case failed
+        ///
+        /// `reason` is what went wrong, for `injection.log`. It was not kept
+        /// until 2026-12-08, and a fetch that failed 29,280 times in a row said
+        /// nothing about why. The cause of that outage is still a guess
+        /// because of it; one logged line would have settled it.
+        case failed(reason: String)
     }
 
     /// One terminal window's directory info: the basename for display plus the
@@ -1797,13 +1733,21 @@ final class WindowManager {
 
     /// Fetch subtitles off main — runs AppleScript that can block for 1-3 seconds.
     /// Returns a dictionary of CGWindowID → directory info (basename + full path).
-    nonisolated static func fetchSubtitles() -> [CGWindowID: SubtitleInfo] {
+    ///
+    /// `isRunning` and `run` are injectable so a test can prove no script is
+    /// sent when iTerm2 is not running (Q-98): `tell application` LAUNCHES a
+    /// target that is not running, so a 2-second poll must ask first.
+    nonisolated static func fetchSubtitles(
+        isRunning: (String) -> Bool = WindowManager.isAppRunning(bundleId:),
+        run: (String) -> AppleScriptRunner.Output = { AppleScriptRunner.run($0, cached: true) }
+    ) -> [CGWindowID: SubtitleInfo] {
         var result: [CGWindowID: SubtitleInfo] = [:]
+        guard isRunning(TerminalApp.iterm2.bundleIdentifier) else { return result }
 
         // iTerm2 subtitles via AppleScript
         let script = """
         set output to ""
-        tell application "iTerm2"
+        tell application id "com.googlecode.iterm2"
             repeat with w in windows
                 try
                     set wid to id of w
@@ -1821,7 +1765,7 @@ final class WindowManager {
         return output
         """
 
-        let asResult = AppleScriptRunner.run(script, cached: true)
+        let asResult = run(script)
         if !asResult.failed, let output = asResult.stringValue {
             for line in output.components(separatedBy: "\n") where !line.isEmpty {
                 let parts = line.split(separator: ":", maxSplits: 1)
@@ -1835,6 +1779,17 @@ final class WindowManager {
         }
 
         return result
+    }
+
+    /// Whether an app with this bundle id is running AND has finished launching.
+    /// Sends no Apple event and launches nothing; safe from any thread.
+    ///
+    /// `isFinishedLaunching` matters: a `tell` sent while iTerm2 is still
+    /// restoring its windows at login blocks the one serial AppleScript queue
+    /// until the app answers.
+    nonisolated static func isAppRunning(bundleId: String) -> Bool {
+        NSRunningApplication.runningApplications(withBundleIdentifier: bundleId)
+            .contains { $0.isFinishedLaunching }
     }
 
     /// One iTerm2 window as seen by a full "scan all" pass — used by the
@@ -1854,7 +1809,7 @@ final class WindowManager {
     /// list if iTerm2 isn't running (rather than launching it).
     nonisolated static func fetchAllITermWindows() -> [ITermWindowDescriptor] {
         // Guard first so we don't auto-launch iTerm2 just to scan.
-        // `is running` on `application "iTerm2"` still loads the AE dictionary
+        // `is running` on the iTerm2 application object still loads the AE dictionary
         // which can spawn the app on some systems, so we route through System
         // Events' process list instead.
         let runningCheck = """
@@ -1871,7 +1826,7 @@ final class WindowManager {
         // wouldn't be safe — cwds and titles routinely contain it.
         let script = """
         set output to ""
-        tell application "iTerm2"
+        tell application id "com.googlecode.iterm2"
             repeat with w in windows
                 try
                     set wid to id of w
@@ -1939,7 +1894,7 @@ final class WindowManager {
     /// AppleScript `id`, which is the same number as CGWindowID.
     nonisolated static func unminimizeITermWindow(windowNumber: Int) -> Bool {
         let script = """
-        tell application "iTerm2"
+        tell application id "com.googlecode.iterm2"
             try
                 set w to first window whose id is \(windowNumber)
                 if miniaturized of w then set miniaturized of w to false
@@ -1959,8 +1914,44 @@ final class WindowManager {
         return result.stringValue == "ok"
     }
 
-    nonisolated static func fetchIterm2SessionIds() -> Iterm2SessionFetch {
-        var result: [Iterm2SessionInfo] = []
+    /// The iTerm2 session-fetch AppleScript source, reachable without sending it
+    /// so a test can compile it (`fetchIterm2SessionIds` sends it). The comments
+    /// explaining it are inside `fetchIterm2SessionIds`.
+    nonisolated static let iterm2SessionFetchScript = """
+        set output to ""
+        tell application id "com.googlecode.iterm2"
+            set output to "COUNT\\t" & (count of windows) & linefeed
+            repeat with w in windows
+                set wid to -1
+                try
+                    set wid to id of w
+                    set {l, t, r, b} to bounds of w
+                    tell current session of w
+                        set uid to unique id
+                        try
+                            set ttyPath to tty
+                        on error
+                            set ttyPath to ""
+                        end try
+                    end tell
+                    set output to output & wid & "\\t" & l & "," & t & "," & r & "," & b & "\\t" & uid & "\\t" & ttyPath & linefeed
+                on error errMsg number errNum
+                    set output to output & "ERROR\\t" & wid & "\\t" & errNum & linefeed
+                end try
+            end repeat
+        end tell
+        return output
+        """
+
+    ///
+    /// `isRunning` / `run` are injectable for the same reason as in
+    /// `fetchSubtitles`. iTerm2 not running is `.notRunning`, which is not
+    /// evidence about sessions either way.
+    nonisolated static func fetchIterm2SessionIds(
+        isRunning: (String) -> Bool = WindowManager.isAppRunning(bundleId:),
+        run: (String) -> AppleScriptRunner.Output = { AppleScriptRunner.run($0, cached: true) }
+    ) -> Iterm2SessionFetch {
+        guard isRunning(TerminalApp.iterm2.bundleIdentifier) else { return .notRunning }
         // bounds of w returns {left, top, right, bottom} in screen coordinates
         // with top-left origin — same as CGWindowList. We join the four with
         // commas and use TAB to separate from the UUID so titles (or UUIDs
@@ -1977,43 +1968,36 @@ final class WindowManager {
         // But swallowing silently is how the SAME bug survived at per-window
         // scale: a window that threw simply produced no row, and the apply side
         // reads a missing row as "this window has no session" and clears it. So
-        // the catch now REPORTS — `ERROR\t<wid>` — and the caller preserves those
+        // the catch now REPORTS — `ERROR\t<wid>\t<errNum>` — and the caller preserves those
         // windows instead of unmapping them. `wid` is seeded before the `try` so
         // a window that fails at `id of w` reports -1, which is unattributable
-        // and forces the whole pass to `.failed`.
+        // and forces the whole pass to `.failed`. `errNum` is the AppleScript
+        // error number (e.g. -1728), so the log says WHY a window was unreadable.
         //
         // The COUNT header separates "iTerm2 has no windows" (clear the stale
         // ids — correct) from "we read nothing from N windows" (keep them).
-        let script = """
-        set output to ""
-        tell application "iTerm2"
-            set output to "COUNT\\t" & (count of windows) & linefeed
-            repeat with w in windows
-                set wid to -1
-                try
-                    set wid to id of w
-                    set {l, t, r, b} to bounds of w
-                    tell current session of w
-                        set uid to unique id
-                        try
-                            set ttyPath to tty
-                        on error
-                            set ttyPath to ""
-                        end try
-                    end tell
-                    set output to output & wid & "\\t" & l & "," & t & "," & r & "," & b & "\\t" & uid & "\\t" & ttyPath & linefeed
-                on error
-                    set output to output & "ERROR\\t" & wid & linefeed
-                end try
-            end repeat
-        end tell
-        return output
-        """
+        let script = Self.iterm2SessionFetchScript
 
-        let asResult = AppleScriptRunner.run(script, cached: true)
+        let asResult = run(script)
         // `.failed` is NOT "no sessions" — see `Iterm2SessionFetch`. Reporting
         // it as an empty list made the caller wipe every good mapping.
-        guard !asResult.failed, let output = asResult.stringValue else { return .failed }
+        if let message = asResult.errorMessage {
+            // The number first: it is what tells a revoked Automation grant
+            // (-1743) from a script that would not compile (-2741) or a busy
+            // iTerm2 (-1712), and unlike the message it is not localized.
+            let number = asResult.errorNumber.map { "(\($0))" } ?? ""
+            return .failed(reason: "applescript\(number): \(message)")
+        }
+        guard let output = asResult.stringValue else { return .failed(reason: "no-text-result") }
+        return parseIterm2SessionOutput(output)
+    }
+
+    /// Pure parser for the `fetchIterm2SessionIds` script's output, split out so
+    /// every row shape can be tested without iTerm2. An `ERROR` row has an
+    /// optional third field (the AppleScript error number); older output has none.
+    nonisolated static func parseIterm2SessionOutput(_ output: String) -> Iterm2SessionFetch {
+        var result: [Iterm2SessionInfo] = []
+        var errorNumbers: [CGWindowID: Int] = [:]
 
         // Windows whose row the script could not produce. Distinct from absent:
         // absent means "iTerm2 does not have this window", unreadable means "we
@@ -2034,11 +2018,16 @@ final class WindowManager {
                 // not be preserved selectively — nothing names the window to
                 // spare. Keeping every mapping is the safe read of "we learned
                 // nothing", which is exactly `.failed`.
+                let number = parts.count >= 3
+                    ? Int(parts[2].trimmingCharacters(in: .whitespaces)) : nil
                 guard parts.count >= 2,
                       let wid = Int(parts[1].trimmingCharacters(in: .whitespaces)),
                       wid > 0
-                else { return .failed }
+                else {
+                    return .failed(reason: "window-without-id error=\(number.map(String.init) ?? "unknown")")
+                }
                 unreadable.insert(CGWindowID(wid))
+                if let number { errorNumbers[CGWindowID(wid)] = number }
                 continue
             }
             // wid, coords, uid required; tty optional (older iTerm).
@@ -2058,8 +2047,11 @@ final class WindowManager {
         // Nothing usable, nothing named, and iTerm2 did not tell us it has zero
         // windows: we learned nothing about anything. This is the `.ok([])` that
         // used to wipe every mapping in one pass.
-        if result.isEmpty && unreadable.isEmpty && reportedWindowCount != 0 { return .failed }
-        return .ok(result, unreadableWindows: unreadable)
+        if result.isEmpty && unreadable.isEmpty && reportedWindowCount != 0 {
+            let count = reportedWindowCount.map(String.init) ?? "unknown"
+            return .failed(reason: "no-rows window-count=\(count)")
+        }
+        return .ok(result, unreadableWindows: unreadable, errorNumbers: errorNumbers)
     }
 
     /// Apply pre-fetched subtitles to windows. Call on main.
@@ -2158,12 +2150,70 @@ final class WindowManager {
 
     /// Consecutive `.failed` fetches. Drives the log throttle below — and it is
     /// the only reason anyone can tell a healthy session map from a frozen one.
-    private var failedSessionFetchStreak = 0
+    private(set) var failedSessionFetchStreak = 0
+
+    /// Where session-map health lines go. An instance property so a test can
+    /// capture them; the default writes to `injection.log`.
+    @ObservationIgnored
+    var sessionMapLogSink: (String) -> Void = { appendSessionMapLog($0) }
+
+    /// Consecutive "iTerm2 is not running" answers while iTerm2 windows are
+    /// still on screen. The two cannot both be true for long: a quit window is
+    /// dropped after `vanishGrace`. If they stay true, the running check is
+    /// wrong, and since `.notRunning` sends nothing and logs nothing, every
+    /// send would drop as `sessionNotFound` with no line saying why: the
+    /// silent total failure the `SESSION_FETCH failed` line exists to expose.
+    @ObservationIgnored
+    private(set) var notRunningWithWindowsStreak = 0
+
+    /// Fetches run about every 10 s, so the third is past `vanishGrace` twice.
+    private static let notRunningLogAfter = 3
+
+    nonisolated static func sessionFetchSkippedLine(streak: Int, windows: Int) -> String {
+        "SESSION_FETCH skipped streak=\(streak) reason=iterm2-reported-not-running windows-tracked=\(windows)"
+    }
+
+    private func noteNotRunningFetch() {
+        let tracked = windows.filter { $0.bundleId == TerminalApp.iterm2.bundleIdentifier }.count
+        guard tracked > 0 else { notRunningWithWindowsStreak = 0; return }
+        notRunningWithWindowsStreak += 1
+        if notRunningWithWindowsStreak == Self.notRunningLogAfter
+            || notRunningWithWindowsStreak % Self.sessionFetchLogEvery == 0 {
+            sessionMapLogSink(Self.sessionFetchSkippedLine(
+                streak: notRunningWithWindowsStreak, windows: tracked))
+        }
+    }
 
     /// Log the first failure, then every `sessionFetchLogEvery`-th. The poll
     /// runs every 2s, so an unthrottled line per drop would bury the file it
     /// writes to within minutes of a revoked Automation grant.
     private static let sessionFetchLogEvery = 30
+
+    /// One `SESSION_FETCH failed` line. Pure and static so the format is
+    /// testable. `reason` goes last, quoted and escaped like `msg` on a
+    /// `DROPPED` line, and through `SecretRedactor` (an AppleScript error can
+    /// quote what it choked on).
+    nonisolated static func sessionFetchFailureLine(streak: Int, reason: String) -> String {
+        let line = "SESSION_FETCH failed streak=\(streak) action=kept-last-good-mapping"
+        guard !reason.isEmpty else { return line }
+        let safe = KeystrokeInjector.injectionLogValue(SecretRedactor.redact(reason))
+        return line + " reason=\"\(safe)\""
+    }
+
+    /// One `SESSION_FETCH partial` line. `unreadable=<ids>` is a documented bare
+    /// token and stays exactly as it was; the AppleScript error numbers ride in
+    /// a separate `errors=<wid>:<num>,…` field after it, omitted when none.
+    nonisolated static func sessionFetchPartialLine(unreadable: Set<CGWindowID>,
+                                                    errorNumbers: [CGWindowID: Int]) -> String {
+        let ids = unreadable.sorted().map(String.init).joined(separator: ",")
+        var line = "SESSION_FETCH partial unreadable=\(ids)"
+        if !errorNumbers.isEmpty {
+            let pairs = errorNumbers.sorted { $0.key < $1.key }
+                .map { "\($0.key):\($0.value)" }.joined(separator: ",")
+            line += " errors=\(pairs)"
+        }
+        return line + " action=kept-their-mappings"
+    }
 
     /// Apply a fetch outcome. A `.failed` pass is dropped on the floor: the
     /// last good mapping is a better answer than no mapping, and the poll runs
@@ -2174,25 +2224,35 @@ final class WindowManager {
     /// iTerm2 — looks exactly like a healthy system from the outside, while
     /// every send runs against ids nothing is refreshing any more.
     func applyIterm2SessionFetch(_ fetch: Iterm2SessionFetch) {
-        guard case .ok(let sessions, let unreadable) = fetch else {
+        // iTerm2 is not up: no script was sent and nothing was learned. Touch
+        // nothing — not the mappings, not the failure streak, not the log. A
+        // `recovered` line here would be false, and clearing would unmap windows
+        // of an iTerm2 that is only relaunching.
+        if case .notRunning = fetch {
+            noteNotRunningFetch()
+            return
+        }
+        notRunningWithWindowsStreak = 0
+        guard case .ok(let sessions, let unreadable, let errorNumbers) = fetch else {
+            var reason = ""
+            if case .failed(let why) = fetch { reason = why }
             failedSessionFetchStreak += 1
             if failedSessionFetchStreak == 1
                 || failedSessionFetchStreak % Self.sessionFetchLogEvery == 0 {
-                appendSessionMapLog(
-                    "SESSION_FETCH failed streak=\(failedSessionFetchStreak) "
-                    + "action=kept-last-good-mapping")
+                sessionMapLogSink(Self.sessionFetchFailureLine(
+                    streak: failedSessionFetchStreak, reason: reason))
             }
             return
         }
         if failedSessionFetchStreak > 0 {
-            appendSessionMapLog("SESSION_FETCH recovered after=\(failedSessionFetchStreak)")
+            sessionMapLogSink("SESSION_FETCH recovered after=\(failedSessionFetchStreak)")
             failedSessionFetchStreak = 0
         }
         if !unreadable.isEmpty {
             // Not a throttled streak: this is per-pass and self-limiting, and it
             // names windows whose mapping is deliberately older than the rest.
-            let ids = unreadable.sorted().map(String.init).joined(separator: ",")
-            appendSessionMapLog("SESSION_FETCH partial unreadable=\(ids) action=kept-their-mappings")
+            sessionMapLogSink(Self.sessionFetchPartialLine(
+                unreadable: unreadable, errorNumbers: errorNumbers))
         }
         applyIterm2SessionIds(sessions, preserving: unreadable)
     }

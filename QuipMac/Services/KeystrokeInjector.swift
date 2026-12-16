@@ -39,6 +39,29 @@ fileprivate func appendInjectionLog(_ message: String) {
 @Observable
 final class KeystrokeInjector {
 
+    /// "Is this bundle id running and finished launching?" Injectable so tests
+    /// can say no without quitting anything (Q-98).
+    nonisolated let isAppRunning: @Sendable (String) -> Bool
+
+    init(isAppRunning: @escaping @Sendable (String) -> Bool = { WindowManager.isAppRunning(bundleId: $0) }) {
+        self.isAppRunning = isAppRunning
+    }
+
+    /// Q-98: every send path starts with `tell application`, which LAUNCHES a
+    /// target that is not running, so a send in the seconds after the owner
+    /// quits iTerm2 (before the poll drops its windows) reopened it. Returns
+    /// the refusal to hand back, or nil when the app is up. Checked before
+    /// the clipboard is touched. Spawning a window is the one send that is
+    /// meant to launch the app and does not call this.
+    nonisolated func notRunningRefusal(op: String, windowId: String,
+                                       terminalApp: TerminalApp) -> InjectionResult? {
+        guard !isAppRunning(terminalApp.bundleIdentifier) else { return nil }
+        let err = "\(terminalApp.rawValue) is not running on the Mac, so nothing was sent"
+        Self.logInjectionFailure(op: op, windowId: windowId, terminalApp: terminalApp,
+                                 kind: .appNotRunning, message: err)
+        return InjectionResult(success: false, error: err, kind: .appNotRunning)
+    }
+
     /// Structured failure kinds — drives self-heal decisions without string-
     /// matching the AppleScript error wording (#4).
     enum InjectionError: Sendable, Equatable {
@@ -50,6 +73,9 @@ final class KeystrokeInjector {
         case tccDenied
         /// Target window has gone away before injection started.
         case windowClosed
+        /// The target app is not running, so nothing was sent: any
+        /// `tell application` would have launched it (Q-98). Never self-heals.
+        case appNotRunning
         /// Anything else; carries the original message for debugging.
         case unknown(String)
     }
@@ -89,6 +115,7 @@ final class KeystrokeInjector {
         case .some(.sessionNotFound): kindText = "sessionNotFound"
         case .some(.tccDenied):       kindText = "tccDenied"
         case .some(.windowClosed):    kindText = "windowClosed"
+        case .some(.appNotRunning):   kindText = "appNotRunning"
         case .some(.unknown):         kindText = "unknown"
         case nil:                     kindText = "unclassified"
         }
@@ -262,6 +289,9 @@ final class KeystrokeInjector {
     /// - Returns: Result indicating success or failure
     @discardableResult
     func sendText(_ text: String, to windowId: String, pressReturn: Bool, terminalApp: TerminalApp, windowName: String? = nil, cgWindowNumber: CGWindowID = 0, iterm2SessionId: String? = nil) async -> InjectionResult {
+        if let refused = notRunningRefusal(op: "sendText", windowId: windowId, terminalApp: terminalApp) {
+            return refused
+        }
         let escapedText = escapeForAppleScript(text)
         let textToSend = escapedText
 
@@ -345,7 +375,7 @@ final class KeystrokeInjector {
             // which is how every keystroke quietly landed in the wrong pane
             // for months. Walk the tabs explicitly.
             script = """
-            tell application "iTerm2"
+            tell application id "com.googlecode.iterm2"
                 set quipFound to false
                 repeat with aWindow in windows
                     tell aWindow
@@ -433,6 +463,9 @@ final class KeystrokeInjector {
 
     func pasteImage(at imageURL: URL, to windowId: String, terminalApp: TerminalApp,
                     iterm2SessionId: String?) async -> InjectionResult {
+        if let refused = notRunningRefusal(op: "pasteImage", windowId: windowId, terminalApp: terminalApp) {
+            return refused
+        }
         guard let image = NSImage(contentsOf: imageURL) else {
             return InjectionResult(success: false, error: "couldn't load image at \(imageURL.path)")
         }
@@ -464,7 +497,7 @@ final class KeystrokeInjector {
             // (same shape as sendText) to flip selection, then activate
             // iTerm2 process and send Cmd+V via System Events.
             let script = """
-            tell application "iTerm2"
+            tell application id "com.googlecode.iterm2"
                 set quipFound to false
                 repeat with aWindow in windows
                     tell aWindow
@@ -546,6 +579,10 @@ final class KeystrokeInjector {
     nonisolated func pasteText(_ text: String, to windowId: String, pressReturn: Bool,
                                terminalApp: TerminalApp, iterm2SessionId: String?,
                                cgWindowNumber: CGWindowID = 0) -> InjectionResult {
+        if terminalApp != .claudeDesktop,
+           let refused = notRunningRefusal(op: "pasteText", windowId: windowId, terminalApp: terminalApp) {
+            return refused
+        }
         let pb = NSPasteboard.general
         // Shared coordinator restores the user's clipboard once after the
         // burst — overlapping grok/codex pastes (serial queue, ~0.5s apart,
@@ -612,7 +649,7 @@ final class KeystrokeInjector {
         let escapedId = escapeForAppleScriptStatic(iterm2SessionId)
         let returnCmd = pressReturn ? "\n                    key code 36" : ""
         return """
-        tell application "iTerm2"
+        tell application id "com.googlecode.iterm2"
             set quipFound to false
             repeat with aWindow in windows
                 tell aWindow
@@ -723,6 +760,9 @@ final class KeystrokeInjector {
     /// raised the correct window before the AppleScript runs.
     @discardableResult
     func sendKeystroke(_ key: String, to windowId: String, terminalApp: TerminalApp, cgWindowNumber: CGWindowID = 0, windowIndex: Int = 1, iterm2SessionId: String? = nil) async -> InjectionResult {
+        if let refused = notRunningRefusal(op: "sendKeystroke", windowId: windowId, terminalApp: terminalApp) {
+            return refused
+        }
         // iTerm2: use native write-text. Byte-identical to typing the key into an
         // iTerm2 session, reliable because write text targets a session by object
         // address rather than by keyboard focus.
@@ -744,7 +784,7 @@ final class KeystrokeInjector {
             // Walks window → tab → session (same reason as sendText: iTerm2's
             // AppleScript rejects the `sessions of w` shortcut).
             let script = """
-            tell application "iTerm2"
+            tell application id "com.googlecode.iterm2"
                 set quipFound to false
                 repeat with aWindow in windows
                     tell aWindow
@@ -1102,6 +1142,9 @@ final class KeystrokeInjector {
     func iterm2Scroll(_ direction: ScrollDirection,
                       to windowId: String,
                       iterm2SessionId: String?) async -> InjectionResult {
+        if let refused = notRunningRefusal(op: "iterm2Scroll", windowId: windowId, terminalApp: .iterm2) {
+            return refused
+        }
         guard let sessionId = iterm2SessionId else {
             let err = "iTerm2 session not yet mapped for window \(windowId)"
             // iTerm2-only by construction — the phone hides scroll for other hosts.
@@ -1115,7 +1158,7 @@ final class KeystrokeInjector {
         let modSuffix = modifiers.isEmpty ? "" : " using {\(modifiers.joined(separator: ", "))}"
 
         let script = """
-        tell application "iTerm2"
+        tell application id "com.googlecode.iterm2"
             set quipFound to false
             repeat with aWindow in windows
                 tell aWindow
@@ -1179,7 +1222,7 @@ final class KeystrokeInjector {
 
         case .iterm2:
             script = """
-            tell application "iTerm2"
+            tell application id "com.googlecode.iterm2"
                 activate
                 create window with default profile
                 tell current session of current window
@@ -1230,7 +1273,7 @@ final class KeystrokeInjector {
         let scriptSafeComposed = escapeForAppleScript(composed)
 
         let script = """
-        tell application "iTerm2"
+        tell application id "com.googlecode.iterm2"
             activate
             create window with default profile
             tell current session of current window
@@ -1272,10 +1315,13 @@ final class KeystrokeInjector {
                 error: "closeWindow only supports iTerm2 in v1"
             )
         }
+        if let refused = notRunningRefusal(op: "closeWindow", windowId: windowName, terminalApp: .iterm2) {
+            return refused
+        }
 
         let escapedName = escapeForAppleScript(windowName)
         let script = """
-        tell application "iTerm2"
+        tell application id "com.googlecode.iterm2"
             try
                 repeat with w in windows
                     if name of w is "\(escapedName)" then
@@ -1311,6 +1357,11 @@ final class KeystrokeInjector {
         /// window → tab → session tree (or we had none). Points at the session
         /// map, not at permissions.
         case sessionGone
+        /// The terminal app itself is not running (or has not finished
+        /// launching), so there is nothing to read and no script was sent —
+        /// `tell application` would have LAUNCHED it. Not `.sessionGone`: that
+        /// drives the session-heal path, and there is no session map to heal.
+        case appNotRunning
     }
 
     /// Emitted by the iTerm2 read script when the session walk completes without
@@ -1344,7 +1395,23 @@ final class KeystrokeInjector {
     /// instead of the visible screen (`contents`). Only the phone's
     /// `request_content` read wants it (GH #37); detectors keep reading the
     /// screen. iTerm2's `contents` already includes scrollback.
-    nonisolated func readContentDetailed(terminalApp: TerminalApp, cgWindowNumber: CGWindowID = 0, iterm2SessionId: String? = nil, fullHistory: Bool = false) -> ContentRead {
+    ///
+    /// `isRunning` / `run` are injectable so a test can assert that no script
+    /// is sent when the terminal is not running (Q-98): this runs every 2s per
+    /// tracked window and `tell application` launches a target that is not up.
+    nonisolated func readContentDetailed(
+        terminalApp: TerminalApp,
+        cgWindowNumber: CGWindowID = 0,
+        iterm2SessionId: String? = nil,
+        fullHistory: Bool = false,
+        isRunning: (String) -> Bool = WindowManager.isAppRunning(bundleId:),
+        run: (String) -> AppleScriptRunner.Output = { AppleScriptRunner.run($0, cached: true) }
+    ) -> ContentRead {
+        // Before the switch, so an iTerm2 with no session id reports "not
+        // running" rather than "session gone".
+        if terminalApp != .claudeDesktop, !isRunning(terminalApp.bundleIdentifier) {
+            return .appNotRunning
+        }
         let script: String
         switch terminalApp {
         case .claudeDesktop:
@@ -1381,7 +1448,7 @@ final class KeystrokeInjector {
             // window → tab → session — see sendText for why the shortcut
             // `sessions of w` can't be used here.
             script = """
-            tell application "iTerm2"
+            tell application id "com.googlecode.iterm2"
                 repeat with aWindow in windows
                     tell aWindow
                         repeat with aTab in tabs
@@ -1405,7 +1472,7 @@ final class KeystrokeInjector {
             """
         }
 
-        let result = AppleScriptRunner.run(script, cached: true)
+        let result = run(script)
         if result.failed { return .failed }
         guard let raw = result.stringValue else { return .failed }
         // Checked against the raw output, before trimming/redaction, so neither

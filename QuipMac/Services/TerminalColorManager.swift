@@ -87,7 +87,7 @@ final class TerminalColorManager {
             let components = color.split(separator: " ")
             guard components.count == 3 else { return }
             script = """
-            tell application "iTerm2"
+            tell application id "com.googlecode.iterm2"
                 tell current session of window \(windowIndex)
                     set background color to {"\(components[0])", "\(components[1])", "\(components[2])"}
                 end tell
@@ -119,7 +119,7 @@ final class TerminalColorManager {
         case .iterm2:
             // Reset iTerm2 to profile default by re-applying the profile
             script = """
-            tell application "iTerm2"
+            tell application id "com.googlecode.iterm2"
                 tell current session of window \(windowIndex)
                     set profileName to profile name
                     -- Resetting by reloading profile resets background

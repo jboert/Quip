@@ -27,12 +27,46 @@ expect_absent() {
     fi
 }
 
-# XcodeGen 2.46 plus intermediate grouping hoists the `.` source beneath a
-# physical `..` group because this target also imports ../Shared. Config files
-# then resolve at the repository root. Flat groups keep Signing.xcconfig beside
-# project.yml, which is where both direct builds and tools/check.sh need it.
-expect_present '^  createIntermediateGroups: false$' QuipiOS/project.yml \
-    "QuipiOS must keep flat XcodeGen groups so Signing.xcconfig resolves locally"
+# Q-92 — neither Apple spec may take its own directory (`path: .`) as a source.
+# With `.` plus ../Shared, XcodeGen lists the app's folders under two groups
+# (2.46: Xcode 27.2 refuses to open the iOS project) or under a group nothing
+# parents (2.49: the Mac build stops at "Build input files cannot be found").
+# Each spec names its folders instead, and intermediate groups keep nested
+# sources (QuipLiveActivity/Shared, Services/ClaudeHook/*.swift) under their
+# parents. Signing.xcconfig still resolves beside QuipiOS/project.yml.
+for spec in QuipiOS/project.yml QuipMac/project.yml; do
+    expect_absent '^ *- (path: )?"?\."? *$' "$spec" \
+        "$spec must name its source folders, not take \`.\` as a source"
+    expect_present '^  createIntermediateGroups: true$' "$spec" \
+        "$spec must keep intermediate groups so nested sources stay under their parents"
+    # The app's Info.plist is gitignored: XcodeGen writes it from `info:`, after
+    # it has checked that every source exists. Listed as a source, it passes in
+    # a checkout that has generated before and stops a fresh clone (and CI) at
+    # "missing source directory …/Info.plist".
+    expect_absent '^      - (path: )?Info\.plist$' "$spec" \
+        "$spec must not list its generated Info.plist as a source"
+done
+
+# In a probe, AppleScript kept failing to compile a `tell` by application NAME
+# (-2741) for the rest of the process once the name had failed to resolve;
+# `application id` compiled as soon as the app was known. Whether that caused
+# the iTerm2 outage of 2026-12-07/08 is not proven (073d1ec), but by id is the
+# form that cannot get stuck that way, so every script addresses iTerm2 as
+# `application id "com.googlecode.iterm2"`.
+#
+# What this grep cannot see: a name built at run time. A script that
+# interpolates `TerminalApp.rawValue` into `tell application "\(…)"` would be by
+# name. The Mac sidebar's New terminal used to; it now uses
+# `TerminalApp.bundleIdentifier` (Q-93), and a test asserts the text.
+# PasteTextScriptTests names the by-name form on purpose, to assert it is gone.
+checks=$((checks + 1))
+by_name="$(grep -rniE 'app(lication)? +\\?"iTerm' QuipMac Shared --include='*.swift' \
+    --exclude=PasteTextScriptTests.swift || true)"
+if [ -n "$by_name" ]; then
+    echo "FAIL: AppleScript must address iTerm2 by bundle id, not by name:"
+    echo "$by_name" | cut -c1-160 | head -5
+    failures=$((failures + 1))
+fi
 
 # Under `set -o pipefail`, grep -q exits early after matching watchOS and can
 # SIGPIPE simctl, making a machine with Watch runtimes take the no-Watch path.
@@ -130,6 +164,13 @@ if ! grep -A1 '^    bash tools/run-watchdog-tests.sh$' tools/check.sh | grep -q 
 fi
 expect_present "touched '\^QuipMac/Resources/quip-watchdog.*run_harness=true" tools/check.sh \
     "a change to QuipMac/Resources/quip-watchdog.sh must trigger the harness"
+
+# The assertions above read QuipMac/ sources and both project.yml files. Until
+# 2026-12-08 the harness ran only for Shared/ and tools/ changes, so the change
+# each one guards against would not have run it: the Q-92 assertion sat failing
+# from b473ade to 53be01d and no commit saw it.
+expect_present "touched '\^\(Shared/\|tools/\|QuipMac/\|QuipiOS/\)' +&& run_harness=true" tools/check.sh \
+    "a QuipMac/ or QuipiOS/ change must trigger the harness (its guards read those trees)"
 
 if [ "$failures" -ne 0 ]; then
     echo "$checks check-script assertions, $failures failures"

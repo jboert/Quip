@@ -129,4 +129,20 @@ final class PasteTextScriptTests: XCTestCase {
         let script = KeystrokeInjector.pasteTextScript(iterm2SessionId: "X", pressReturn: false)
         XCTAssertTrue(script.contains("tell process \"iTerm2\""))
     }
+
+    /// 2026-12-08: in a probe, AppleScript kept failing to compile a `tell`
+    /// by application NAME (-2741) for the rest of the process once the name
+    /// had failed to resolve, while `application id` compiled as soon as the
+    /// app was known. Whether that is what kept Quip from iTerm2 for 26 hours
+    /// on 2026-12-07/08 is NOT proven (see 073d1ec: the outage began with an
+    /// iTerm2 update and logged a -1743). By id is the form that cannot get
+    /// stuck that way, so every script uses it;
+    /// `tools/run-check-script-tests.sh` holds them to it and this pins the
+    /// one the phone's send uses.
+    func test_addressesITermByBundleIdNotByName() {
+        let script = KeystrokeInjector.pasteTextScript(iterm2SessionId: "X", pressReturn: false)
+        XCTAssertTrue(script.contains("tell application id \"com.googlecode.iterm2\""))
+        XCTAssertFalse(script.contains("application \"iTerm2\""),
+                       "a by-name target can stay unresolvable until Quip restarts")
+    }
 }

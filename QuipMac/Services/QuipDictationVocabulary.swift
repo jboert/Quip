@@ -1,5 +1,9 @@
 import Foundation
 
+/// NOT USED BY THE DECODE since 2026-12-08: with WhisperKit 0.18.0 any prompt
+/// empties the transcript (see `WhisperKitTranscriber.decodeOptions`). Kept,
+/// with its tests, for the day a WhisperKit decodes with a prompt again.
+///
 /// Mac-side Quip dictation vocabulary used to bias the WhisperKit decode toward
 /// domain terms at GENERATION time (the remote PTT path). The iOS corrector only
 /// rewrites the final transcript after the fact; seeding the decoder with a

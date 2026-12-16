@@ -35,7 +35,8 @@ final class PermissionProbeService: @unchecked Sendable {
         var screenRecording: @Sendable () -> Bool
         /// What the APNs setup still lacks (empty when a push can go out).
         /// Rides the same snapshot so the phone can say why pushes are off;
-        /// three Keychain reads every 5 s, off main like the TCC probes.
+        /// answered from the stores' 60 s in-process cache (Q-97), not a
+        /// Keychain read per tick; off main like the TCC probes.
         var pushMissing: @Sendable () -> [String] = { [] }
 
         static let system = Probes(

@@ -191,7 +191,7 @@ final class WindowManagerSessionIdTests: XCTestCase {
         ], unreadableWindows: []))
         XCTAssertEqual(wm.windows[0].iterm2SessionId, "UUID-808", "precondition")
 
-        wm.applyIterm2SessionFetch(.failed)
+        wm.applyIterm2SessionFetch(.failed(reason: "applescript: timed out"))
 
         XCTAssertEqual(wm.windows[0].iterm2SessionId, "UUID-808",
                        "A failed AppleScript must leave the last good mapping alone")
@@ -298,6 +298,87 @@ final class WindowManagerSessionIdTests: XCTestCase {
                        "The unread window keeps its own session")
         XCTAssertNil(wm.windows[0].iterm2SessionId,
                      "A uuid held by a preserved window must not be re-claimed")
+    }
+
+    // MARK: - A failed fetch says why
+
+    /// 2026-12-07/08: the fetch failed 18,346 and then 29,280 times in a row
+    /// (26 hours, every phone send dropped) and each logged line read only
+    /// `SESSION_FETCH failed streak=N`. The AppleScript error was thrown away
+    /// one call above the log, so the cause is still not known: nothing on
+    /// disk tells a revoked Automation grant from a script that would not
+    /// compile.
+    func testFailedFetchLineCarriesTheReason() {
+        XCTAssertEqual(
+            WindowManager.sessionFetchFailureLine(
+                streak: 30,
+                reason: "applescript: Expected end of line but found identifier."),
+            "SESSION_FETCH failed streak=30 action=kept-last-good-mapping "
+            + "reason=\"applescript: Expected end of line but found identifier.\"")
+    }
+
+    /// The reason is the last field and the only quoted one, so a reader that
+    /// splits on spaces still finds `streak=` and `action=` where they were.
+    /// An AppleScript error can carry quotes and newlines; neither may end the
+    /// field early or start a second line.
+    func testFailedFetchLineEscapesTheReason() {
+        let line = WindowManager.sessionFetchFailureLine(
+            streak: 1, reason: "applescript: Can't get \"x\".\nDROPPED op=forged")
+        XCTAssertEqual(
+            line,
+            "SESSION_FETCH failed streak=1 action=kept-last-good-mapping "
+            + "reason=\"applescript: Can't get \\\"x\\\".\\nDROPPED op=forged\"")
+        XCTAssertFalse(line.contains("\n"), "one failure is one line")
+    }
+
+    func testFailedFetchLineWithoutAReasonKeepsItsOldShape() {
+        XCTAssertEqual(
+            WindowManager.sessionFetchFailureLine(streak: 60, reason: ""),
+            "SESSION_FETCH failed streak=60 action=kept-last-good-mapping")
+    }
+
+    // MARK: - iTerm2 session script output parser (Q-93)
+
+    func testParseOkRows() {
+        let out = "COUNT\t1\n7\t0,0,10,20\tUUID-7\t/dev/ttys007\n"
+        guard case .ok(let s, let u, let e) = WindowManager.parseIterm2SessionOutput(out) else { return XCTFail() }
+        XCTAssertEqual(s.count, 1)
+        XCTAssertEqual(s[0].windowNumber, 7)
+        XCTAssertEqual(s[0].bounds, CGRect(x: 0, y: 0, width: 10, height: 20))
+        XCTAssertTrue(u.isEmpty && e.isEmpty)
+    }
+
+    func testParseErrorWithWidKeepsWindowUnreadableWithAndWithoutNumber() {
+        guard case .ok(_, let u1, let e1) = WindowManager.parseIterm2SessionOutput("COUNT\t1\nERROR\t9\n")
+        else { return XCTFail() }
+        XCTAssertEqual(u1, [9]); XCTAssertTrue(e1.isEmpty)
+        guard case .ok(_, let u2, let e2) = WindowManager.parseIterm2SessionOutput("COUNT\t1\nERROR\t9\t-1728\n")
+        else { return XCTFail() }
+        XCTAssertEqual(u2, [9]); XCTAssertEqual(e2, [9: -1728])
+    }
+
+    func testParseErrorWithoutUsableIdFailsAndCarriesNumber() {
+        guard case .failed(let reason) = WindowManager.parseIterm2SessionOutput("COUNT\t2\nERROR\t-1\t-1728\n")
+        else { return XCTFail() }
+        XCTAssertEqual(reason, "window-without-id error=-1728")
+        guard case .failed(let bare) = WindowManager.parseIterm2SessionOutput("COUNT\t2\nERROR\t-1\n")
+        else { return XCTFail() }
+        XCTAssertEqual(bare, "window-without-id error=unknown")
+    }
+
+    func testParseCountZeroIsOkEmptyAndCountWithNoRowsFails() {
+        guard case .ok(let s, let u, _) = WindowManager.parseIterm2SessionOutput("COUNT\t0\n") else { return XCTFail() }
+        XCTAssertTrue(s.isEmpty && u.isEmpty)
+        guard case .failed = WindowManager.parseIterm2SessionOutput("COUNT\t3\n") else { return XCTFail() }
+    }
+
+    func testPartialLineKeepsBareUnreadableTokenAndAddsErrorsField() {
+        XCTAssertEqual(
+            WindowManager.sessionFetchPartialLine(unreadable: [9, 12], errorNumbers: [:]),
+            "SESSION_FETCH partial unreadable=9,12 action=kept-their-mappings")
+        XCTAssertEqual(
+            WindowManager.sessionFetchPartialLine(unreadable: [9, 12], errorNumbers: [12: -1728, 9: -10000]),
+            "SESSION_FETCH partial unreadable=9,12 errors=9:-10000,12:-1728 action=kept-their-mappings")
     }
 }
 #endif

@@ -157,6 +157,15 @@ enum LogPaths {
         return directory.appendingPathComponent("claude-previews.log").path
     }
 
+    /// Live layout sync: one line per window an apply FAILED to move
+    /// (`LAYOUT_APPLY failed …`) and one per app whose move/resize observer
+    /// could not be created (`LAYOUT_OBSERVE failed …`, polled instead).
+    /// Successes are not written.
+    static var layoutPath: String {
+        ensureDirectoryExists()
+        return directory.appendingPathComponent("layout.log").path
+    }
+
     static var classifyPath: String {
         ensureDirectoryExists()
         return directory.appendingPathComponent("classify.log").path
