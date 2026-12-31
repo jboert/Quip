@@ -3137,6 +3137,60 @@ struct MainiOSView: View {
 
     // MARK: - Connected Bar
 
+    @State private var showingJump = false
+    @State private var jumpPrefix = ""
+
+    private var canJump: Bool {
+        client.isConnected && client.isAuthenticated && !isQAModeActive && !isRecording && !windows.isEmpty
+    }
+
+    private func jumpToProject(_ id: String) {
+        guard canJump, let window = windows.first(where: { $0.id == id }),
+              window.enabled, !window.isTarget else { return }
+        showingJump = false
+        if let space = effectiveSpaceID, window.spaceID != space { selectSpace(nil) }
+        if let display = pinnedDisplayID, effectiveDisplayID(window) != display { selectDisplay(nil) }
+        if selectedWindowId != id { UISelectionFeedbackGenerator().selectionChanged() }
+        restoreMinimizedWindow(id)
+    }
+
+    private func beginJump(_ prefix: String) {
+        guard canJump else { return }
+        if let match = ProjectJump.uniqueMatch(windows, query: prefix) {
+            jumpToProject(match.id)
+        } else {
+            jumpPrefix = prefix
+            showingJump = true
+        }
+    }
+
+    private var jumpButton: some View {
+        Button { beginJump("") } label: {
+            Image(systemName: "magnifyingglass")
+                .frame(width: 36, height: 28)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Jump to project")
+        .keyboardShortcut("k", modifiers: .command)
+        .background {
+            if !showingJump && !showTextInput && !textInputFocused && !isTerminalExpanded {
+                ZStack {
+                    ForEach(Array("abcdefghijklmnopqrstuvwxyz"), id: \.self) { letter in
+                        Button("") { beginJump(String(letter)) }
+                            .keyboardShortcut(KeyEquivalent(letter), modifiers: [])
+                    }
+                }
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
+            }
+        }
+        .sheet(isPresented: $showingJump) {
+            ProjectJumpSheet(windows: displayWindows, query: jumpPrefix, select: jumpToProject)
+        }
+        .onChange(of: manager.activeBackendID) { showingJump = false }
+        .onDisappear { showingJump = false }
+    }
+
     private var connectedBar: some View {
         // §K — top-bar 4-state pill. Binary green/yellow missed "stalled
         // mid-handshake / NAT-idle drop / auth-failed / not-paired".
@@ -3215,6 +3269,7 @@ struct MainiOSView: View {
                     .foregroundStyle(colors.recording)
             }
             Spacer()
+            if canJump { jumpButton }
             Button {
                 showSettings = true
             } label: {
